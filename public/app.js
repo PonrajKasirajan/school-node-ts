@@ -1,0 +1,2135 @@
+const state = {
+  settings: {
+    school_name: 'Greenfield Public School',
+    academic_year: '2026-2027',
+    currency_symbol: '₹',
+    whatsapp_mode: 'mock',
+  },
+  admissions: [],
+  invoices: [],
+  payments: [],
+  structures: [],
+  whatsappMessages: [],
+  activeView: 'dashboard',
+  activeFeeTab: 'invoices',
+  activeReportTab: 'summary',
+  lookupApplicationNo: '',
+  lookupResult: null,
+};
+
+const GRADES = [
+  'Nursery', 'KG', 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4',
+  'Grade 5', 'Grade 6', 'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10',
+  'Grade 11', 'Grade 12',
+];
+
+function esc(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function fmtMoney(amount) {
+  const num = Number(amount || 0);
+  return `${state.settings.currency_symbol}${num.toLocaleString('en-IN', {
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function fmtDate(iso) {
+  if (!iso) return '—';
+  return String(iso).slice(0, 10);
+}
+
+function fmtDateTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString();
+}
+
+function toast(msg, type = 'info', actionLink = '', actionLabel = 'Open in WhatsApp →') {
+  const container = document.getElementById('toast-container');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  const span = document.createElement('span');
+  span.textContent = msg;
+  el.appendChild(span);
+
+  if (actionLink) {
+    const link = document.createElement('a');
+    link.href = actionLink;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = ` ${actionLabel}`;
+    link.style.color = '#ffffff';
+    link.style.fontWeight = '700';
+    link.style.marginLeft = '8px';
+    link.style.textDecoration = 'underline';
+    el.appendChild(link);
+  }
+
+  container.appendChild(el);
+  setTimeout(() => el.remove(), actionLink ? 7500 : 3600);
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+function openModal(title, htmlContent) {
+  document.getElementById('modal-title').textContent = title;
+  document.getElementById('modal-body').innerHTML = htmlContent;
+  document.getElementById('modal-backdrop').classList.add('open');
+}
+
+function closeModal() {
+  document.getElementById('modal-backdrop').classList.remove('open');
+}
+
+function populateGradeSelects() {
+  const ids = [
+    'adm-filter-grade',
+    'inv-filter-grade',
+    'rep-grade',
+    'wa-bc-grade',
+    'email-bc-grade',
+    'fs-grade',
+  ];
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    const current = el.value;
+    if (id === 'fs-grade') {
+      el.innerHTML = '<option value="">Select Class / Grade</option>';
+    } else if (id === 'wa-bc-grade' || id === 'email-bc-grade') {
+      el.innerHTML = '';
+    } else {
+      el.innerHTML = '<option value="">All Grades</option>';
+    }
+    for (const g of GRADES) {
+      el.innerHTML += `<option value="${esc(g)}">${esc(g)}</option>`;
+    }
+    if (current) el.value = current;
+  }
+}
+
+const VIEW_META = {
+  dashboard: ['Dashboard', 'Overview of admissions, fee collections, WhatsApp, and email communication'],
+  admissions: ['Admissions', 'Manage student applications, enrollment status, and parent contacts'],
+  fees: ['Fees & Payments', 'Manage grade fee structures, invoices, receipts, and reminders'],
+  whatsapp: ['WhatsApp Hub', 'Send individual messages, broadcasts, and view WhatsApp logs'],
+  email: ['Email Hub', 'Send individual emails, broadcasts, and view email communication logs'],
+  reports: ['All Reports', 'Admissions, fee collections, pending dues, WhatsApp, and email reports with CSV export'],
+  settings: ['Settings', 'Configure school details, WhatsApp delivery, and SMTP email settings'],
+};
+
+async function switchView(view) {
+  state.activeView = view;
+  document.querySelectorAll('.nav-item').forEach((b) => {
+    b.classList.toggle('active', b.dataset.view === view);
+  });
+  document.querySelectorAll('.view').forEach((v) => {
+    v.classList.toggle('active', v.id === `view-${view}`);
+  });
+  const [title, subtitle] = VIEW_META[view] || ['SchoolDesk', ''];
+  document.getElementById('page-title').textContent = title;
+  document.getElementById('page-subtitle').textContent = subtitle;
+  document.getElementById('sidebar').classList.remove('open');
+
+  if (view === 'dashboard') await loadDashboard();
+  else if (view === 'admissions') await loadAdmissions();
+  else if (view === 'fees') await loadFeesView();
+  else if (view === 'whatsapp') await loadWhatsAppView();
+  else if (view === 'email') await loadEmailView();
+  else if (view === 'reports') await loadReportsView();
+  else if (view === 'settings') await loadSettingsView();
+}
+
+async function loadSettings() {
+  const { settings } = await api('/api/settings');
+  state.settings = settings;
+  document.getElementById('sidebar-school-name').textContent = settings.school_name;
+  document.getElementById('sidebar-academic-year').textContent = `AY ${settings.academic_year}`;
+  document.getElementById('wa-mode-pill').textContent =
+    settings.whatsapp_mode === 'cloud_api'
+      ? 'WhatsApp: Meta Cloud API'
+      : 'WhatsApp: Mock Sandbox';
+  const emailPill = document.getElementById('email-mode-pill');
+  if (emailPill) {
+    emailPill.textContent =
+      settings.email_mode === 'smtp' ? 'Email: SMTP Live' : 'Email: Mock Sandbox';
+  }
+}
+
+/* ================= DASHBOARD ================= */
+async function loadDashboard() {
+  const [summary, payData, waData] = await Promise.all([
+    api('/api/reports/summary'),
+    api('/api/fees/payments'),
+    api('/api/whatsapp/messages'),
+  ]);
+
+  const kpis = [
+    {
+      label: 'Total Applications',
+      value: summary.admissions.total,
+      sub: `${summary.admissions.enrolled} enrolled (${summary.admissions.conversion_rate}% conversion)`,
+    },
+    {
+      label: 'Fees Collected',
+      value: fmtMoney(summary.fees.total_collected),
+      sub: `${summary.fees.collection_rate}% of ${fmtMoney(summary.fees.net_billed)} net billed`,
+    },
+    {
+      label: 'Pending Dues',
+      value: fmtMoney(summary.fees.total_pending),
+      sub: `${summary.fees.overdue_count} overdue (${fmtMoney(summary.fees.overdue_amount)})`,
+    },
+    {
+      label: 'WhatsApp Sent',
+      value: summary.whatsapp.total,
+      sub: `${summary.whatsapp.delivered_or_sent} delivered, ${summary.whatsapp.failed} failed`,
+    },
+    {
+      label: 'Emails Sent',
+      value: summary.email.total,
+      sub: `${summary.email.delivered_or_sent} delivered, ${summary.email.failed} failed`,
+    },
+  ];
+
+  document.getElementById('dashboard-kpis').innerHTML = kpis
+    .map(
+      (k) => `
+      <div class="kpi-card">
+        <div class="kpi-label">${esc(k.label)}</div>
+        <div class="kpi-value">${esc(k.value)}</div>
+        <div class="kpi-sub">${esc(k.sub)}</div>
+      </div>`
+    )
+    .join('');
+
+  const statuses = [
+    ['applied', 'Applied', '#0284c7'],
+    ['under_review', 'Under Review', '#d97706'],
+    ['approved', 'Approved', '#7c3aed'],
+    ['enrolled', 'Enrolled', '#16a34a'],
+    ['rejected', 'Rejected', '#dc2626'],
+  ];
+  const totalAdm = Math.max(1, summary.admissions.total);
+  document.getElementById('dashboard-pipeline').innerHTML = statuses
+    .map(([key, label, color]) => {
+      const count = summary.admissions[key] || 0;
+      const pct = Math.round((count / totalAdm) * 100);
+      return `
+        <div class="pipeline-row">
+          <div class="pipeline-meta">
+            <span>${esc(label)}</span>
+            <strong>${count} (${pct}%)</strong>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" style="width:${pct}%; background:${color};"></div>
+          </div>
+        </div>`;
+    })
+    .join('');
+
+  const gradeTbody = document.querySelector('#dashboard-grade-table tbody');
+  gradeTbody.innerHTML =
+    summary.grade_breakdown
+      .map(
+        (g) => `
+      <tr>
+        <td><strong>${esc(g.grade)}</strong></td>
+        <td>${g.enrolled_students}/${g.total_students}</td>
+        <td class="num">${fmtMoney(g.net_billed)}</td>
+        <td class="num">${fmtMoney(g.total_collected)}</td>
+        <td class="num">${fmtMoney(g.total_pending)}</td>
+      </tr>`
+      )
+      .join('') || '<tr><td colspan="5" class="muted">No data yet</td></tr>';
+
+  const payTbody = document.querySelector('#dashboard-payments-table tbody');
+  payTbody.innerHTML =
+    payData.payments
+      .slice(0, 6)
+      .map(
+        (p) => `
+      <tr>
+        <td><code>${esc(p.receipt_no)}</code></td>
+        <td>${esc(p.student_name)} <span class="muted">(${esc(p.grade)})</span></td>
+        <td>${esc(p.payment_method.toUpperCase())}</td>
+        <td class="num"><strong>${fmtMoney(p.amount)}</strong></td>
+      </tr>`
+      )
+      .join('') || '<tr><td colspan="4" class="muted">No payments yet</td></tr>';
+
+  const waTbody = document.querySelector('#dashboard-wa-table tbody');
+  waTbody.innerHTML =
+    waData.messages
+      .slice(0, 6)
+      .map(
+        (m) => `
+      <tr>
+        <td>${esc(m.recipient_name)}<div class="muted">${esc(m.recipient_phone)}</div></td>
+        <td>${esc(m.category.replace('_', ' '))}</td>
+        <td><span class="badge badge-${esc(m.status)}">${esc(m.status)}</span></td>
+        <td>${
+          m.wa_me_link
+            ? `<a class="btn btn-sm btn-secondary" href="${esc(m.wa_me_link)}" target="_blank" rel="noopener">wa.me</a>`
+            : '—'
+        }</td>
+      </tr>`
+      )
+      .join('') || '<tr><td colspan="4" class="muted">No messages yet</td></tr>';
+}
+
+/* ================= ADMISSIONS ================= */
+async function loadAdmissions() {
+  const q = new URLSearchParams();
+  const search = document.getElementById('adm-search').value.trim();
+  const grade = document.getElementById('adm-filter-grade').value;
+  const status = document.getElementById('adm-filter-status').value;
+  if (search) q.set('search', search);
+  if (grade) q.set('grade', grade);
+  if (status) q.set('status', status);
+
+  const { admissions } = await api(`/api/admissions?${q.toString()}`);
+  state.admissions = admissions;
+
+  const tbody = document.querySelector('#admissions-table tbody');
+  tbody.innerHTML =
+    admissions
+      .map(
+        (a) => `
+      <tr>
+        <td><code>${esc(a.application_no)}</code></td>
+        <td><strong>${esc(a.student_name)}</strong><div class="muted">${esc(a.gender || '')}</div></td>
+        <td>${esc(a.grade)}</td>
+        <td>${esc(a.parent_name)}<div class="muted">${esc(a.parent_phone)}</div></td>
+        <td>${esc(a.whatsapp_number)}</td>
+        <td><span class="badge badge-${esc(a.status)}">${esc(a.status.replace('_', ' '))}</span></td>
+        <td>${fmtDate(a.applied_at)}</td>
+        <td>
+          <div class="btn-group">
+            <button class="btn btn-sm btn-secondary" onclick="openAdmissionDetail(${a.id})">View / Edit</button>
+            <button class="btn btn-sm btn-whatsapp" onclick="openQuickWhatsAppForStudent(${a.id})" title="Send WhatsApp">💬</button>
+            <button class="btn btn-sm btn-secondary" onclick="openQuickEmailForStudent(${a.id})" title="Send Email">📧</button>
+          </div>
+        </td>
+      </tr>`
+      )
+      .join('') || '<tr><td colspan="8" class="muted">No admissions found</td></tr>';
+}
+
+function openNewAdmissionModal() {
+  const gradeOptions = GRADES.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+  openModal(
+    'New Student Admission',
+    `<form id="new-adm-form" class="stack-form">
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Student Name *</label>
+          <input type="text" name="student_name" class="input" required />
+        </div>
+        <div class="form-row">
+          <label>Grade *</label>
+          <select name="grade" class="input" required>${gradeOptions}</select>
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Date of Birth</label>
+          <input type="date" name="dob" class="input" />
+        </div>
+        <div class="form-row">
+          <label>Gender</label>
+          <select name="gender" class="input">
+            <option value="">Select</option>
+            <option value="Female">Female</option>
+            <option value="Male">Male</option>
+            <option value="Other">Other</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Parent / Guardian Name *</label>
+          <input type="text" name="parent_name" class="input" required />
+        </div>
+        <div class="form-row">
+          <label>Parent Phone *</label>
+          <input type="text" name="parent_phone" class="input" required placeholder="10-digit mobile" />
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>WhatsApp Number (defaults to phone)</label>
+          <input type="text" name="whatsapp_number" class="input" placeholder="e.g. 919876543210" />
+        </div>
+        <div class="form-row">
+          <label>Parent Email</label>
+          <input type="email" name="parent_email" class="input" />
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Initial Status</label>
+          <select name="status" class="input">
+            <option value="applied">Applied</option>
+            <option value="under_review">Under Review</option>
+            <option value="approved">Approved</option>
+            <option value="enrolled">Enrolled</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>Previous School</label>
+          <input type="text" name="previous_school" class="input" />
+        </div>
+      </div>
+      <div class="form-row">
+        <label>Address / Notes</label>
+        <textarea name="notes" class="input" rows="2"></textarea>
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" name="sendWhatsAppWelcome" checked />
+        Send WhatsApp admission confirmation to parent
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" name="sendEmailWelcome" checked />
+        Send Email admission confirmation (if parent email provided)
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" name="autoGenerateFees" checked />
+        Auto-generate grade fee invoices (if Approved or Enrolled)
+      </label>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Admission</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById('new-adm-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const payload = {
+      student_name: fd.get('student_name'),
+      grade: fd.get('grade'),
+      dob: fd.get('dob'),
+      gender: fd.get('gender'),
+      parent_name: fd.get('parent_name'),
+      parent_phone: fd.get('parent_phone'),
+      whatsapp_number: fd.get('whatsapp_number'),
+      parent_email: fd.get('parent_email'),
+      status: fd.get('status'),
+      previous_school: fd.get('previous_school'),
+      notes: fd.get('notes'),
+      sendWhatsAppWelcome: fd.get('sendWhatsAppWelcome') === 'on',
+      sendEmailWelcome: fd.get('sendEmailWelcome') === 'on',
+      autoGenerateFees: fd.get('autoGenerateFees') === 'on',
+    };
+    try {
+      const res = await api('/api/admissions', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      closeModal();
+      const actionUrl =
+        (state.settings.whatsapp_mode === 'mock' ? res.whatsapp_message?.wa_me_link : '') ||
+        (state.settings.email_mode === 'mock' ? res.email_message?.mailto_link : '') ||
+        '';
+      const actionText =
+        res.whatsapp_message?.wa_me_link && state.settings.whatsapp_mode === 'mock'
+          ? 'Open in WhatsApp →'
+          : 'Open in Email →';
+      toast(
+        `Admission ${res.admission.application_no} created` +
+          (res.generated_invoices.length ? ` (${res.generated_invoices.length} fee invoices generated)` : ''),
+        'success',
+        actionUrl,
+        actionText
+      );
+      await switchView('admissions');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+window.openAdmissionDetail = async function (id) {
+  const data = await api(`/api/admissions/${id}`);
+  const a = data.admission;
+  const statuses = ['applied', 'under_review', 'approved', 'enrolled', 'rejected'];
+  const statusOptions = statuses
+    .map(
+      (s) =>
+        `<option value="${s}" ${a.status === s ? 'selected' : ''}>${s.replace('_', ' ')}</option>`
+    )
+    .join('');
+
+  const invHtml =
+    data.invoices.length > 0
+      ? data.invoices
+          .map(
+            (i) =>
+              `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #f1f5f9;">
+                <span>${esc(i.invoice_no)} — ${esc(i.title)}</span>
+                <span><strong>${fmtMoney(i.balance_amount)}</strong> due <span class="badge badge-${esc(i.status)}">${esc(i.status)}</span></span>
+              </div>`
+          )
+          .join('')
+      : '<div class="muted">No invoices generated yet.</div>';
+
+  openModal(
+    `${a.student_name} (${a.application_no})`,
+    `<form id="edit-adm-form" class="stack-form">
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Grade</label>
+          <select name="grade" class="input">${GRADES.map((g) => `<option value="${esc(g)}" ${a.grade === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>
+        </div>
+        <div class="form-row">
+          <label>Admission Status</label>
+          <select name="status" class="input">${statusOptions}</select>
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Parent Name</label>
+          <input type="text" name="parent_name" class="input" value="${esc(a.parent_name)}" required />
+        </div>
+        <div class="form-row">
+          <label>WhatsApp Number</label>
+          <input type="text" name="whatsapp_number" class="input" value="${esc(a.whatsapp_number)}" required />
+        </div>
+      </div>
+      <div class="form-row">
+        <label>Notes</label>
+        <textarea name="notes" class="input" rows="2">${esc(a.notes)}</textarea>
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" name="sendWhatsAppStatusUpdate" checked />
+        Notify parent on WhatsApp about status update
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" name="sendEmailStatusUpdate" ${a.parent_email ? 'checked' : ''} />
+        Notify parent via Email about status update (${esc(a.parent_email || 'no email')})
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" name="autoGenerateFees" checked />
+        Auto-generate grade fee invoices when Approved/Enrolled
+      </label>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="generateFeesForStudent(${a.id})">Generate Grade Fees</button>
+        <button type="button" class="btn btn-secondary" onclick="openAddSpecialFeeModal(${a.id})">+ Add Special Fee</button>
+        <button type="submit" class="btn btn-primary">Update Admission</button>
+      </div>
+    </form>
+    <hr class="divider" />
+    <div>
+      <strong>Student Fee Ledger (${data.invoices.length} invoices)</strong>
+      <div style="margin-top:8px;">${invHtml}</div>
+    </div>`
+  );
+
+  document.getElementById('edit-adm-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const res = await api(`/api/admissions/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          grade: fd.get('grade'),
+          status: fd.get('status'),
+          parent_name: fd.get('parent_name'),
+          whatsapp_number: fd.get('whatsapp_number'),
+          notes: fd.get('notes'),
+          sendWhatsAppStatusUpdate: fd.get('sendWhatsAppStatusUpdate') === 'on',
+          sendEmailStatusUpdate: fd.get('sendEmailStatusUpdate') === 'on',
+          autoGenerateFees: fd.get('autoGenerateFees') === 'on',
+        }),
+      });
+      closeModal();
+      toast(
+        `Updated ${res.admission.student_name}` +
+          (res.generated_invoices.length ? ` (+${res.generated_invoices.length} invoices)` : ''),
+        'success',
+        state.settings.whatsapp_mode === 'mock' ? res.whatsapp_message?.wa_me_link || '' : ''
+      );
+      await loadAdmissions();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+};
+
+window.generateFeesForStudent = async function (admissionId) {
+  try {
+    const res = await api(`/api/fees/invoices/generate/${admissionId}`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    toast(`Generated ${res.count} fee invoice(s)`, 'success');
+    await openAdmissionDetail(admissionId);
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+};
+
+async function fetchFeesByAdmissionNo(rawAppNo) {
+  const appNo = String(rawAppNo || '').trim();
+  if (!appNo) return;
+  const result = await api(`/api/fees/by-admission/${encodeURIComponent(appNo)}`);
+  state.lookupApplicationNo = result.admission.application_no;
+  state.lookupResult = result;
+  document.getElementById('fee-adm-no-input').value = result.admission.application_no;
+  renderFeeLookupResult();
+}
+
+function clearFeeLookup() {
+  state.lookupApplicationNo = '';
+  state.lookupResult = null;
+  document.getElementById('fee-adm-no-input').value = '';
+  const box = document.getElementById('fee-lookup-result');
+  box.style.display = 'none';
+  box.innerHTML = '';
+}
+
+function renderFeeLookupResult() {
+  const box = document.getElementById('fee-lookup-result');
+  const data = state.lookupResult;
+  if (!data) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+
+  const a = data.admission;
+  const t = data.totals;
+  const invoicedTitles = new Set(data.invoices.map((i) => i.title.toLowerCase()));
+  const missingStructures = data.grade_structures.filter(
+    (s) => !invoicedTitles.has(s.title.toLowerCase())
+  );
+
+  box.style.display = 'block';
+  box.innerHTML = `
+    <div style="border: 1px solid var(--border); border-radius: 10px; padding: 14px; background: #f8fafc;">
+      <div class="toolbar" style="margin-bottom: 12px;">
+        <div>
+          <strong style="font-size: 15px;">${esc(a.student_name)}</strong>
+          <code style="margin-left: 6px;">${esc(a.application_no)}</code>
+          <span class="badge badge-${esc(a.status)}" style="margin-left: 6px;">${esc(a.status.replace('_', ' '))}</span>
+          <div class="muted" style="margin-top: 2px;">
+            Class: <strong>${esc(a.grade)}</strong> · Parent: ${esc(a.parent_name)} · WhatsApp: ${esc(a.whatsapp_number)}
+          </div>
+        </div>
+        <div class="btn-group">
+          <button type="button" class="btn btn-sm btn-primary" onclick="openAddSpecialFeeModal(${a.id})">+ Add Special Fee</button>
+          ${
+            missingStructures.length > 0
+              ? `<button type="button" class="btn btn-sm btn-secondary" onclick="generateMissingFeesFromLookup(${a.id})">+ Generate Missing Class Fees (${missingStructures.length})</button>`
+              : ''
+          }
+        </div>
+      </div>
+
+      <div class="kpi-grid" style="margin-bottom: 12px;">
+        <div class="kpi-card"><div class="kpi-label">Net Billed</div><div class="kpi-value" style="font-size: 20px;">${fmtMoney(t.net_billed)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="font-size: 20px; color: #15803d;">${fmtMoney(t.total_paid)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Pending Balance</div><div class="kpi-value" style="font-size: 20px; color: ${t.total_balance > 0 ? '#dc2626' : '#15803d'};">${fmtMoney(t.total_balance)}</div></div>
+      </div>
+
+      <div style="margin-bottom: 12px;">
+        <strong>Student Fee Invoices (${data.invoices.length})</strong>
+        <div class="table-wrap" style="margin-top: 6px; background: #fff; border-radius: 8px; border: 1px solid var(--border);">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Invoice No</th>
+                <th>Fee Title</th>
+                <th class="num">Net</th>
+                <th class="num">Paid</th>
+                <th class="num">Balance</th>
+                <th>Due Date</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                data.invoices
+                  .map(
+                    (inv) => `
+                  <tr>
+                    <td><code>${esc(inv.invoice_no)}</code></td>
+                    <td>${esc(inv.title)}</td>
+                    <td class="num">${fmtMoney(inv.total_amount - inv.discount_amount)}</td>
+                    <td class="num">${fmtMoney(inv.paid_amount)}</td>
+                    <td class="num"><strong>${fmtMoney(inv.balance_amount)}</strong></td>
+                    <td>${fmtDate(inv.due_date)}</td>
+                    <td><span class="badge badge-${esc(inv.status)}">${esc(inv.status)}</span></td>
+                    <td>
+                      <div class="btn-group">
+                        ${
+                          inv.balance_amount > 0
+                            ? `<button type="button" class="btn btn-sm btn-primary" onclick="openCollectPaymentModal(${inv.id})">Collect</button>
+                               <button type="button" class="btn btn-sm btn-whatsapp" onclick="sendInvoiceReminder(${inv.id})" title="Send WhatsApp Reminder">💬</button>
+                               <button type="button" class="btn btn-sm btn-secondary" onclick="sendInvoiceEmailReminder(${inv.id})" title="Send Email Reminder">📧</button>`
+                            : '<span class="muted">Settled</span>'
+                        }
+                        <button type="button" class="btn btn-sm btn-secondary" onclick="openEditInvoiceModal(${inv.id})">Edit</button>
+                      </div>
+                    </td>
+                  </tr>`
+                  )
+                  .join('') || '<tr><td colspan="8" class="muted">No invoices generated yet for this student.</td></tr>'
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="grid-2" style="gap: 12px;">
+        <div>
+          <strong>${esc(a.grade)} Fee Structure (${data.grade_structures.length})</strong>
+          <div class="table-wrap" style="margin-top: 6px; background: #fff; border-radius: 8px; border: 1px solid var(--border);">
+            <table class="table">
+              <thead><tr><th>Fee Item</th><th>Frequency</th><th class="num">Amount</th></tr></thead>
+              <tbody>
+                ${
+                  data.grade_structures
+                    .map(
+                      (s) => `<tr><td>${esc(s.title)}</td><td>${esc(s.frequency.replace('_', ' '))}</td><td class="num">${fmtMoney(s.amount)}</td></tr>`
+                    )
+                    .join('') || '<tr><td colspan="3" class="muted">No fee structure configured for this class</td></tr>'
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <strong>Payment Receipts (${data.payments.length})</strong>
+          <div class="table-wrap" style="margin-top: 6px; background: #fff; border-radius: 8px; border: 1px solid var(--border);">
+            <table class="table">
+              <thead><tr><th>Receipt</th><th>Date</th><th>Method</th><th class="num">Amount</th><th></th></tr></thead>
+              <tbody>
+                ${
+                  data.payments
+                    .map(
+                      (p) => `<tr><td><code>${esc(p.receipt_no)}</code></td><td>${fmtDate(p.paid_at)}</td><td>${esc(p.payment_method.toUpperCase())}</td><td class="num"><strong>${fmtMoney(p.amount)}</strong></td><td><button type="button" class="btn btn-sm btn-secondary" onclick="openReceiptModal(${p.id})">Print</button></td></tr>`
+                    )
+                    .join('') || '<tr><td colspan="5" class="muted">No payments yet</td></tr>'
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+window.generateMissingFeesFromLookup = async function (admissionId) {
+  try {
+    const res = await api(`/api/fees/invoices/generate/${admissionId}`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    toast(`Generated ${res.count} fee invoice(s)`, 'success');
+    if (state.lookupApplicationNo) {
+      await fetchFeesByAdmissionNo(state.lookupApplicationNo);
+    }
+    await loadFeesView();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+};
+
+/* ================= FEES & PAYMENTS ================= */
+async function loadFeesView() {
+  if (state.activeFeeTab === 'invoices') await loadInvoices();
+  else if (state.activeFeeTab === 'payments') await loadPayments();
+  else if (state.activeFeeTab === 'structures') await loadStructures();
+}
+
+async function loadInvoices() {
+  const q = new URLSearchParams();
+  const search = document.getElementById('inv-search').value.trim();
+  const grade = document.getElementById('inv-filter-grade').value;
+  const status = document.getElementById('inv-filter-status').value;
+  if (search) q.set('search', search);
+  if (grade) q.set('grade', grade);
+  if (status) q.set('status', status);
+
+  const { invoices } = await api(`/api/fees/invoices?${q.toString()}`);
+  state.invoices = invoices;
+
+  const tbody = document.querySelector('#invoices-table tbody');
+  tbody.innerHTML =
+    invoices
+      .map(
+        (inv) => `
+      <tr>
+        <td><code>${esc(inv.invoice_no)}</code></td>
+        <td><strong>${esc(inv.student_name)}</strong><div class="muted">${esc(inv.application_no)}</div></td>
+        <td>${esc(inv.grade)}</td>
+        <td>${esc(inv.title)}</td>
+        <td class="num">${fmtMoney(inv.total_amount - inv.discount_amount)}</td>
+        <td class="num">${fmtMoney(inv.paid_amount)}</td>
+        <td class="num"><strong>${fmtMoney(inv.balance_amount)}</strong></td>
+        <td>${fmtDate(inv.due_date)}</td>
+        <td><span class="badge badge-${esc(inv.status)}">${esc(inv.status)}</span></td>
+        <td>
+          <div class="btn-group">
+            ${
+              inv.balance_amount > 0
+                ? `<button class="btn btn-sm btn-primary" onclick="openCollectPaymentModal(${inv.id})">Collect</button>
+                   <button class="btn btn-sm btn-whatsapp" onclick="sendInvoiceReminder(${inv.id})" title="Send WhatsApp Fee Reminder">💬</button>
+                   <button class="btn btn-sm btn-secondary" onclick="sendInvoiceEmailReminder(${inv.id})" title="Send Email Fee Reminder">📧</button>`
+                : '<span class="muted">Settled</span>'
+            }
+            <button class="btn btn-sm btn-secondary" onclick="openEditInvoiceModal(${inv.id})">Edit</button>
+          </div>
+        </td>
+      </tr>`
+      )
+      .join('') || '<tr><td colspan="10" class="muted">No invoices found</td></tr>';
+}
+
+async function loadPayments() {
+  const q = new URLSearchParams();
+  const method = document.getElementById('pay-filter-method').value;
+  const search = document.getElementById('pay-search-adm').value.trim();
+  if (method) q.set('payment_method', method);
+  if (search) q.set('search', search);
+  const qs = q.toString();
+  const { payments } = await api(`/api/fees/payments${qs ? `?${qs}` : ''}`);
+  state.payments = payments;
+
+  const tbody = document.querySelector('#payments-table tbody');
+  tbody.innerHTML =
+    payments
+      .map(
+        (p) => `
+      <tr>
+        <td><code>${esc(p.receipt_no)}</code></td>
+        <td>${fmtDate(p.paid_at)}</td>
+        <td>${esc(p.student_name)}</td>
+        <td>${esc(p.grade)}</td>
+        <td><code>${esc(p.invoice_no)}</code> ${esc(p.invoice_title)}</td>
+        <td>${esc(p.payment_method.toUpperCase())}</td>
+        <td>${esc(p.reference_no || '—')}</td>
+        <td class="num"><strong>${fmtMoney(p.amount)}</strong></td>
+        <td><button class="btn btn-sm btn-secondary" onclick="openReceiptModal(${p.id})">🖨 Receipt</button></td>
+      </tr>`
+      )
+      .join('') || '<tr><td colspan="9" class="muted">No payments recorded</td></tr>';
+}
+
+async function loadStructures() {
+  const { structures } = await api('/api/fees/structures');
+  state.structures = structures;
+
+  const tbody = document.querySelector('#structures-table tbody');
+  tbody.innerHTML =
+    structures
+      .map(
+        (s) => `
+      <tr>
+        <td><strong>${esc(s.grade)}</strong></td>
+        <td>${esc(s.title)}</td>
+        <td>${esc(s.frequency.replace('_', ' '))}</td>
+        <td class="num">${fmtMoney(s.amount)}</td>
+        <td><button class="btn btn-sm btn-danger" onclick="removeStructure(${s.id})">Delete</button></td>
+      </tr>`
+      )
+      .join('') || '<tr><td colspan="5" class="muted">No fee structures</td></tr>';
+}
+
+window.removeStructure = async function (id) {
+  try {
+    await api(`/api/fees/structures/${id}`, { method: 'DELETE' });
+    toast('Fee structure removed', 'success');
+    await loadStructures();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+};
+
+async function openNewInvoiceModal() {
+  const { admissions } = await api('/api/admissions');
+  const options = admissions
+    .map(
+      (a) =>
+        `<option value="${a.id}">${esc(a.student_name)} (${esc(a.grade)} — ${esc(a.application_no)})</option>`
+    )
+    .join('');
+
+  const defaultDue = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+  openModal(
+    'Create Fee Invoice',
+    `<form id="new-inv-form" class="stack-form">
+      <div class="form-row">
+        <label>Student *</label>
+        <select name="admission_id" class="input" required>${options}</select>
+      </div>
+      <div class="form-row">
+        <label>Fee Title *</label>
+        <input type="text" name="title" class="input" placeholder="e.g. Tuition Fee - Term 2" required />
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Total Amount *</label>
+          <input type="number" name="total_amount" class="input" min="1" step="0.01" required />
+        </div>
+        <div class="form-row">
+          <label>Discount</label>
+          <input type="number" name="discount_amount" class="input" min="0" step="0.01" value="0" />
+        </div>
+      </div>
+      <div class="form-row">
+        <label>Due Date *</label>
+        <input type="date" name="due_date" class="input" value="${defaultDue}" required />
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Create Invoice</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById('new-inv-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const { invoice } = await api('/api/fees/invoices', {
+        method: 'POST',
+        body: JSON.stringify({
+          admission_id: Number(fd.get('admission_id')),
+          title: fd.get('title'),
+          total_amount: Number(fd.get('total_amount')),
+          discount_amount: Number(fd.get('discount_amount') || 0),
+          due_date: fd.get('due_date'),
+        }),
+      });
+      closeModal();
+      toast(`Created invoice ${invoice.invoice_no}`, 'success');
+      if (state.lookupApplicationNo) {
+        await fetchFeesByAdmissionNo(state.lookupApplicationNo);
+      }
+      await loadInvoices();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+window.openAddSpecialFeeModal = async function (admissionId) {
+  let student =
+    (state.lookupResult?.admission?.id === admissionId ? state.lookupResult.admission : null) ||
+    state.admissions.find((a) => a.id === admissionId);
+  if (!student) {
+    const res = await api(`/api/admissions/${admissionId}`);
+    student = res.admission;
+  }
+
+  const defaultDue = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+  openModal(
+    `Add Special Fee — ${student.student_name}`,
+    `<form id="special-fee-form" class="stack-form">
+      <div class="muted">
+        Student: <strong>${esc(student.student_name)}</strong> (<code>${esc(student.application_no)}</code>) · Class: <strong>${esc(student.grade)}</strong>
+      </div>
+      <div class="form-row">
+        <label>Special Fee Type (Preset)</label>
+        <select id="sf-preset" class="input">
+          <option value="Transport / Bus Fee">Transport / Bus Fee</option>
+          <option value="Hostel Fee">Hostel Fee</option>
+          <option value="Special Coaching Fee">Special Coaching Fee</option>
+          <option value="Sports / Activity Fee">Sports / Activity Fee</option>
+          <option value="Exam / Certification Fee">Exam / Certification Fee</option>
+          <option value="Late Fee / Fine">Late Fee / Fine</option>
+          <option value="Lab / Breakage Fee">Lab / Breakage Fee</option>
+          <option value="">Custom Special Fee</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <label>Fee Title *</label>
+        <input type="text" name="title" id="sf-title" class="input" value="Transport / Bus Fee" required />
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Amount *</label>
+          <input type="number" name="total_amount" class="input" min="1" step="0.01" required />
+        </div>
+        <div class="form-row">
+          <label>Discount / Concession</label>
+          <input type="number" name="discount_amount" class="input" min="0" step="0.01" value="0" />
+        </div>
+      </div>
+      <div class="form-row">
+        <label>Due Date *</label>
+        <input type="date" name="due_date" class="input" value="${defaultDue}" required />
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" name="sendWhatsAppNotice" checked />
+        Send WhatsApp fee notice to parent (${esc(student.whatsapp_number || student.parent_phone)})
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" name="sendEmailNotice" ${student.parent_email ? 'checked' : ''} />
+        Send Email fee notice to parent (${esc(student.parent_email || 'no email on file')})
+      </label>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Add Special Fee</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById('sf-preset').addEventListener('change', (e) => {
+    const titleEl = document.getElementById('sf-title');
+    titleEl.value = e.target.value;
+    if (!e.target.value) titleEl.focus();
+  });
+
+  document.getElementById('special-fee-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const res = await api('/api/fees/invoices', {
+        method: 'POST',
+        body: JSON.stringify({
+          admission_id: admissionId,
+          title: fd.get('title'),
+          total_amount: Number(fd.get('total_amount')),
+          discount_amount: Number(fd.get('discount_amount') || 0),
+          due_date: fd.get('due_date'),
+          sendWhatsAppNotice: fd.get('sendWhatsAppNotice') === 'on',
+          sendEmailNotice: fd.get('sendEmailNotice') === 'on',
+        }),
+      });
+      closeModal();
+      toast(
+        `Special fee "${res.invoice.title}" added (${res.invoice.invoice_no})`,
+        'success',
+        state.settings.whatsapp_mode === 'mock' ? res.whatsapp_message?.wa_me_link || '' : ''
+      );
+      if (state.lookupApplicationNo) {
+        await fetchFeesByAdmissionNo(state.lookupApplicationNo);
+      }
+      if (state.activeView === 'fees') {
+        await loadFeesView();
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+};
+
+window.openEditInvoiceModal = function (invoiceId) {
+  const inv =
+    state.invoices.find((i) => i.id === invoiceId) ||
+    state.lookupResult?.invoices?.find((i) => i.id === invoiceId);
+  if (!inv) return;
+
+  openModal(
+    `Edit Fee — ${inv.invoice_no}`,
+    `<form id="edit-inv-form" class="stack-form">
+      <div class="muted">
+        Student: <strong>${esc(inv.student_name)}</strong> (${esc(inv.grade)}) · Already Paid: <strong>${fmtMoney(inv.paid_amount)}</strong>
+      </div>
+      <div class="form-row">
+        <label>Fee Title *</label>
+        <input type="text" name="title" class="input" value="${esc(inv.title)}" required />
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Total Amount *</label>
+          <input type="number" name="total_amount" class="input" value="${inv.total_amount}" min="1" step="0.01" required />
+        </div>
+        <div class="form-row">
+          <label>Discount / Concession</label>
+          <input type="number" name="discount_amount" class="input" value="${inv.discount_amount}" min="0" step="0.01" />
+        </div>
+      </div>
+      <div class="form-row">
+        <label>Due Date *</label>
+        <input type="date" name="due_date" class="input" value="${fmtDate(inv.due_date)}" required />
+      </div>
+      <div class="form-actions">
+        ${
+          inv.paid_amount === 0
+            ? `<button type="button" class="btn btn-danger" onclick="deleteUnpaidInvoice(${inv.id})">Delete Invoice</button>`
+            : ''
+        }
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Changes</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById('edit-inv-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api(`/api/fees/invoices/${inv.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          title: fd.get('title'),
+          total_amount: Number(fd.get('total_amount')),
+          discount_amount: Number(fd.get('discount_amount') || 0),
+          due_date: fd.get('due_date'),
+        }),
+      });
+      closeModal();
+      toast(`Updated invoice ${inv.invoice_no}`, 'success');
+      if (state.lookupApplicationNo) {
+        await fetchFeesByAdmissionNo(state.lookupApplicationNo);
+      }
+      await loadFeesView();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+};
+
+window.deleteUnpaidInvoice = async function (invoiceId) {
+  try {
+    await api(`/api/fees/invoices/${invoiceId}`, { method: 'DELETE' });
+    closeModal();
+    toast('Unpaid invoice deleted', 'success');
+    if (state.lookupApplicationNo) {
+      await fetchFeesByAdmissionNo(state.lookupApplicationNo);
+    }
+    await loadFeesView();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+};
+
+window.openCollectPaymentModal = function (invoiceId) {
+  const inv =
+    state.invoices.find((i) => i.id === invoiceId) ||
+    state.lookupResult?.invoices?.find((i) => i.id === invoiceId);
+  if (!inv) return;
+  openModal(
+    `Collect Fee — ${inv.invoice_no}`,
+    `<form id="collect-pay-form" class="stack-form">
+      <div class="muted">Student: <strong>${esc(inv.student_name)}</strong> (${esc(inv.grade)}) · Pending: <strong>${fmtMoney(inv.balance_amount)}</strong></div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Amount *</label>
+          <input type="number" name="amount" class="input" value="${inv.balance_amount}" min="1" max="${inv.balance_amount}" step="0.01" required />
+        </div>
+        <div class="form-row">
+          <label>Payment Method *</label>
+          <select name="payment_method" class="input">
+            <option value="upi">UPI</option>
+            <option value="cash">Cash</option>
+            <option value="bank_transfer">Bank Transfer</option>
+            <option value="card">Card</option>
+            <option value="cheque">Cheque</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <label>Reference / Transaction No</label>
+        <input type="text" name="reference_no" class="input" placeholder="e.g. UPI-9910293" />
+      </div>
+      <div class="form-row">
+        <label>Notes</label>
+        <input type="text" name="notes" class="input" />
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" name="sendWhatsAppReceipt" checked />
+        Send official WhatsApp fee receipt to parent (${esc(inv.whatsapp_number)})
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" name="sendEmailReceipt" ${inv.parent_email ? 'checked' : ''} />
+        Send official Email fee receipt to parent (${esc(inv.parent_email || 'no email on file')})
+      </label>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Record Payment</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById('collect-pay-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const res = await api('/api/fees/payments', {
+        method: 'POST',
+        body: JSON.stringify({
+          invoice_id: invoiceId,
+          amount: Number(fd.get('amount')),
+          payment_method: fd.get('payment_method'),
+          reference_no: fd.get('reference_no'),
+          notes: fd.get('notes'),
+          sendWhatsAppReceipt: fd.get('sendWhatsAppReceipt') === 'on',
+          sendEmailReceipt: fd.get('sendEmailReceipt') === 'on',
+        }),
+      });
+      closeModal();
+      toast(
+        `Payment recorded (${res.payment.receipt_no})`,
+        'success',
+        state.settings.whatsapp_mode === 'mock' ? res.whatsapp_message?.wa_me_link || '' : ''
+      );
+      if (state.lookupApplicationNo) {
+        await fetchFeesByAdmissionNo(state.lookupApplicationNo);
+      }
+      await loadFeesView();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+};
+
+window.openReceiptModal = function (paymentId) {
+  const p =
+    state.payments.find((x) => x.id === paymentId) ||
+    state.lookupResult?.payments?.find((x) => x.id === paymentId);
+  if (!p) return;
+
+  openModal(
+    `Fee Receipt — ${p.receipt_no}`,
+    `<div style="border:1px solid var(--border); border-radius:10px; padding:18px;">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:14px;">
+        <div>
+          <strong style="font-size:17px;">${esc(state.settings.school_name)}</strong>
+          <div class="muted">Academic Year: ${esc(state.settings.academic_year)}</div>
+        </div>
+        <div style="text-align:right;">
+          <div><strong>OFFICIAL FEE RECEIPT</strong></div>
+          <code>${esc(p.receipt_no)}</code>
+        </div>
+      </div>
+      <hr class="divider" />
+      <table class="table" style="margin-bottom:12px;">
+        <tbody>
+          <tr><td class="muted">Student Name</td><td><strong>${esc(p.student_name)}</strong> (${esc(p.grade)})</td></tr>
+          ${p.application_no ? `<tr><td class="muted">Admission No</td><td><code>${esc(p.application_no)}</code></td></tr>` : ''}
+          <tr><td class="muted">Invoice</td><td><code>${esc(p.invoice_no)}</code> — ${esc(p.invoice_title)}</td></tr>
+          <tr><td class="muted">Payment Date</td><td>${fmtDateTime(p.paid_at)}</td></tr>
+          <tr><td class="muted">Payment Method</td><td>${esc(p.payment_method.toUpperCase())} ${p.reference_no ? `(${esc(p.reference_no)})` : ''}</td></tr>
+          ${p.notes ? `<tr><td class="muted">Notes</td><td>${esc(p.notes)}</td></tr>` : ''}
+          <tr><td class="muted"><strong>Amount Paid</strong></td><td><strong style="font-size:18px; color:#15803d;">${fmtMoney(p.amount)}</strong></td></tr>
+        </tbody>
+      </table>
+      <div class="form-actions no-print">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>
+        <button type="button" class="btn btn-primary" onclick="printReceiptModal()">🖨 Print Receipt</button>
+      </div>
+    </div>`
+  );
+};
+
+window.printReceiptModal = function () {
+  document.body.classList.add('printing-modal');
+  window.print();
+  setTimeout(() => document.body.classList.remove('printing-modal'), 300);
+};
+
+function openBulkWaQueueModal(title, messages) {
+  if (!messages || messages.length === 0) return;
+  openModal(
+    title,
+    `<div class="muted" style="margin-bottom:12px;">
+      Click <strong>Open in WhatsApp →</strong> for each parent to send via WhatsApp Web/Desktop:
+    </div>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>Parent</th><th>Phone</th><th>Action</th></tr></thead>
+        <tbody>
+          ${messages
+            .map(
+              (m) => `
+            <tr>
+              <td><strong>${esc(m.recipient_name)}</strong><div class="muted">${esc(m.message_body.slice(0, 70))}${m.message_body.length > 70 ? '...' : ''}</div></td>
+              <td>${esc(m.recipient_phone)}</td>
+              <td><a class="btn btn-sm btn-whatsapp" href="${esc(m.wa_me_link)}" target="_blank" rel="noopener" onclick="this.textContent='Opened ✓'; this.classList.remove('btn-whatsapp'); this.classList.add('btn-secondary');">Open in WhatsApp →</a></td>
+            </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+    </div>
+    <div class="form-actions" style="margin-top:12px;">
+      <button type="button" class="btn btn-primary" onclick="closeModal()">Done</button>
+    </div>`
+  );
+}
+
+window.sendInvoiceReminder = async function (invoiceId) {
+  try {
+    const res = await api(`/api/fees/invoices/${invoiceId}/remind`, { method: 'POST' });
+    toast(
+      `WhatsApp reminder ${res.whatsapp_message.status} to ${res.whatsapp_message.recipient_name}`,
+      res.whatsapp_message.status === 'failed' ? 'error' : 'success',
+      state.settings.whatsapp_mode === 'mock' ? res.whatsapp_message.wa_me_link || '' : ''
+    );
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+};
+
+window.sendInvoiceEmailReminder = async function (invoiceId) {
+  try {
+    const res = await api(`/api/fees/invoices/${invoiceId}/remind-email`, { method: 'POST' });
+    toast(
+      `Email reminder ${res.email_message.status} to ${res.email_message.recipient_email}`,
+      res.email_message.status === 'failed' ? 'error' : 'success',
+      state.settings.email_mode === 'mock' ? res.email_message.mailto_link || '' : '',
+      'Open in Email →'
+    );
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+};
+
+function openBulkEmailQueueModal(title, messages) {
+  if (!messages || messages.length === 0) return;
+  openModal(
+    title,
+    `<div class="muted" style="margin-bottom:12px;">
+      Click <strong>Open in Email →</strong> for each parent to send via your mail client:
+    </div>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>Parent</th><th>Email</th><th>Action</th></tr></thead>
+        <tbody>
+          ${messages
+            .map(
+              (m) => `
+            <tr>
+              <td><strong>${esc(m.recipient_name)}</strong><div class="muted">${esc(m.subject)}</div></td>
+              <td>${esc(m.recipient_email)}</td>
+              <td><a class="btn btn-sm btn-primary" href="${esc(m.mailto_link)}" target="_blank" rel="noopener" onclick="this.textContent='Opened ✓'; this.classList.remove('btn-primary'); this.classList.add('btn-secondary');">Open in Email →</a></td>
+            </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+    </div>
+    <div class="form-actions" style="margin-top:12px;">
+      <button type="button" class="btn btn-primary" onclick="closeModal()">Done</button>
+    </div>`
+  );
+}
+
+/* ================= WHATSAPP HUB ================= */
+async function loadWhatsAppView() {
+  const [{ admissions }, waRes] = await Promise.all([
+    api('/api/admissions'),
+    api(
+      `/api/whatsapp/messages?${new URLSearchParams({
+        search: document.getElementById('wa-search').value.trim(),
+        category: document.getElementById('wa-filter-category').value,
+      }).toString()}`
+    ),
+  ]);
+
+  state.admissions = admissions;
+  state.whatsappMessages = waRes.messages;
+
+  const select = document.getElementById('wa-student-select');
+  const prev = select.value;
+  select.innerHTML = '<option value="">-- Custom Recipient --</option>';
+  for (const a of admissions) {
+    select.innerHTML += `<option value="${a.id}">${esc(a.student_name)} (${esc(a.grade)}) — ${esc(a.parent_name)}</option>`;
+  }
+  if (prev) select.value = prev;
+
+  const tbody = document.querySelector('#wa-logs-table tbody');
+  tbody.innerHTML =
+    waRes.messages
+      .map(
+        (m) => `
+      <tr>
+        <td>${fmtDateTime(m.sent_at)}</td>
+        <td><strong>${esc(m.recipient_name)}</strong><div class="muted">${esc(m.recipient_phone)}</div></td>
+        <td>${m.student_name ? `${esc(m.student_name)} <span class="muted">(${esc(m.grade)})</span>` : '—'}</td>
+        <td>${esc(m.category.replace('_', ' '))}</td>
+        <td>${esc(m.provider)}</td>
+        <td><span class="badge badge-${esc(m.status)}">${esc(m.status)}</span>${m.error_message ? `<div class="muted" style="color:#dc2626">${esc(m.error_message)}</div>` : ''}</td>
+        <td style="max-width:320px;">${esc(m.message_body)}</td>
+        <td>${
+          m.wa_me_link
+            ? `<a class="btn btn-sm btn-secondary" href="${esc(m.wa_me_link)}" target="_blank" rel="noopener">Open wa.me</a>`
+            : '—'
+        }</td>
+      </tr>`
+      )
+      .join('') || '<tr><td colspan="8" class="muted">No WhatsApp messages logged</td></tr>';
+}
+
+window.openQuickWhatsAppForStudent = async function (admissionId) {
+  await switchView('whatsapp');
+  const sel = document.getElementById('wa-student-select');
+  sel.value = String(admissionId);
+  sel.dispatchEvent(new Event('change'));
+};
+
+/* ================= EMAIL HUB ================= */
+async function loadEmailView() {
+  const [{ admissions }, emailRes] = await Promise.all([
+    api('/api/admissions'),
+    api(
+      `/api/email/messages?${new URLSearchParams({
+        search: document.getElementById('email-search').value.trim(),
+        category: document.getElementById('email-filter-category').value,
+      }).toString()}`
+    ),
+  ]);
+
+  state.admissions = admissions;
+
+  const select = document.getElementById('email-student-select');
+  const prev = select.value;
+  select.innerHTML = '<option value="">-- Custom Recipient --</option>';
+  for (const a of admissions) {
+    select.innerHTML += `<option value="${a.id}">${esc(a.student_name)} (${esc(a.grade)}) — ${esc(a.parent_name)}${a.parent_email ? ` (${esc(a.parent_email)})` : ' [No Email]'}</option>`;
+  }
+  if (prev) select.value = prev;
+
+  const tbody = document.querySelector('#email-logs-table tbody');
+  tbody.innerHTML =
+    emailRes.messages
+      .map(
+        (m) => `
+      <tr>
+        <td>${fmtDateTime(m.sent_at)}</td>
+        <td><strong>${esc(m.recipient_name)}</strong><div class="muted">${esc(m.recipient_email)}</div></td>
+        <td>${m.student_name ? `${esc(m.student_name)} <span class="muted">(${esc(m.grade)})</span>` : '—'}</td>
+        <td>${esc(m.category.replace('_', ' '))}</td>
+        <td style="max-width:260px;"><strong>${esc(m.subject)}</strong><div class="muted">${esc(m.message_body.slice(0, 90))}${m.message_body.length > 90 ? '...' : ''}</div></td>
+        <td>${esc(m.provider)}</td>
+        <td><span class="badge badge-${esc(m.status)}">${esc(m.status)}</span>${m.error_message ? `<div class="muted" style="color:#dc2626">${esc(m.error_message)}</div>` : ''}</td>
+        <td>${
+          m.mailto_link
+            ? `<a class="btn btn-sm btn-secondary" href="${esc(m.mailto_link)}" target="_blank" rel="noopener">Open mailto</a>`
+            : '—'
+        }</td>
+      </tr>`
+      )
+      .join('') || '<tr><td colspan="8" class="muted">No email messages logged</td></tr>';
+}
+
+window.openQuickEmailForStudent = async function (admissionId) {
+  await switchView('email');
+  const sel = document.getElementById('email-student-select');
+  sel.value = String(admissionId);
+  sel.dispatchEvent(new Event('change'));
+};
+
+/* ================= REPORTS ================= */
+function getReportQueryString() {
+  const q = new URLSearchParams();
+  const from = document.getElementById('rep-from').value;
+  const to = document.getElementById('rep-to').value;
+  const grade = document.getElementById('rep-grade').value;
+  if (from) q.set('from', from);
+  if (to) q.set('to', to);
+  if (grade) q.set('grade', grade);
+  return q.toString();
+}
+
+async function loadReportsView() {
+  const qs = getReportQueryString();
+  const container = document.getElementById('report-content');
+  const tab = state.activeReportTab;
+
+  if (tab === 'summary') {
+    const data = await api(`/api/reports/summary?${qs}`);
+    container.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-label">Applications</div><div class="kpi-value">${data.admissions.total}</div><div class="kpi-sub">${data.admissions.enrolled} enrolled · ${data.admissions.conversion_rate}% conversion</div></div>
+        <div class="kpi-card"><div class="kpi-label">Net Fees Billed</div><div class="kpi-value">${fmtMoney(data.fees.net_billed)}</div><div class="kpi-sub">Discounts: ${fmtMoney(data.fees.total_discount)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Collected</div><div class="kpi-value">${fmtMoney(data.fees.total_collected)}</div><div class="kpi-sub">${data.fees.collection_rate}% collection rate</div></div>
+        <div class="kpi-card"><div class="kpi-label">Pending / Overdue</div><div class="kpi-value">${fmtMoney(data.fees.total_pending)}</div><div class="kpi-sub">${data.fees.overdue_count} overdue invoices</div></div>
+        <div class="kpi-card"><div class="kpi-label">WhatsApp Activity</div><div class="kpi-value">${data.whatsapp.total}</div><div class="kpi-sub">${data.whatsapp.delivered_or_sent} sent · ${data.whatsapp.failed} failed</div></div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>Grade-wise Executive Breakdown</h2></div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Grade</th><th>Total Applicants</th><th>Enrolled</th><th class="num">Net Billed</th><th class="num">Collected</th><th class="num">Pending</th></tr></thead>
+            <tbody>
+              ${
+                data.grade_breakdown
+                  .map(
+                    (g) => `<tr><td><strong>${esc(g.grade)}</strong></td><td>${g.total_students}</td><td>${g.enrolled_students}</td><td class="num">${fmtMoney(g.net_billed)}</td><td class="num">${fmtMoney(g.total_collected)}</td><td class="num"><strong>${fmtMoney(g.total_pending)}</strong></td></tr>`
+                  )
+                  .join('') || '<tr><td colspan="6" class="muted">No records</td></tr>'
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  } else if (tab === 'admissions') {
+    const data = await api(`/api/reports/admissions?${qs}`);
+    container.innerHTML = `
+      <div class="card">
+        <div class="card-header"><h2>Admissions by Grade</h2></div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Grade</th><th>Total</th><th>Enrolled</th><th>Approved</th><th>In Pipeline</th></tr></thead>
+            <tbody>
+              ${
+                data.by_grade
+                  .map(
+                    (g) => `<tr><td><strong>${esc(g.grade)}</strong></td><td>${g.total}</td><td>${g.enrolled}</td><td>${g.approved}</td><td>${g.in_pipeline}</td></tr>`
+                  )
+                  .join('') || '<tr><td colspan="5" class="muted">No records</td></tr>'
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>All Admissions (${data.records.length})</h2></div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>App No</th><th>Student</th><th>Grade</th><th>Parent</th><th>WhatsApp</th><th>Status</th><th>Applied</th></tr></thead>
+            <tbody>
+              ${
+                data.records
+                  .map(
+                    (r) => `<tr><td><code>${esc(r.application_no)}</code></td><td>${esc(r.student_name)}</td><td>${esc(r.grade)}</td><td>${esc(r.parent_name)}</td><td>${esc(r.whatsapp_number)}</td><td><span class="badge badge-${esc(r.status)}">${esc(r.status.replace('_', ' '))}</span></td><td>${fmtDate(r.applied_at)}</td></tr>`
+                  )
+                  .join('') || '<tr><td colspan="7" class="muted">No records</td></tr>'
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  } else if (tab === 'fees') {
+    const data = await api(`/api/reports/fees?${qs}`);
+    container.innerHTML = `
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><h2>Collection by Payment Method</h2></div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>Method</th><th>Transactions</th><th class="num">Total Collected</th></tr></thead>
+              <tbody>
+                ${
+                  data.by_payment_method
+                    .map(
+                      (m) => `<tr><td>${esc(m.payment_method.toUpperCase())}</td><td>${m.transactions}</td><td class="num"><strong>${fmtMoney(m.total_amount)}</strong></td></tr>`
+                    )
+                    .join('') || '<tr><td colspan="3" class="muted">No payments</td></tr>'
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2>Collection by Grade</h2></div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>Grade</th><th>Invoices</th><th class="num">Billed</th><th class="num">Collected</th><th class="num">Pending</th></tr></thead>
+              <tbody>
+                ${
+                  data.by_grade
+                    .map(
+                      (g) => `<tr><td><strong>${esc(g.grade)}</strong></td><td>${g.invoice_count}</td><td class="num">${fmtMoney(g.net_billed)}</td><td class="num">${fmtMoney(g.collected)}</td><td class="num">${fmtMoney(g.pending)}</td></tr>`
+                    )
+                    .join('') || '<tr><td colspan="5" class="muted">No invoices</td></tr>'
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <h2>Payment Transactions (${data.payments.length})</h2>
+          <a class="btn btn-sm btn-secondary no-print" href="/api/reports/export/payments?${qs}">⬇ Export Payments CSV</a>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Receipt</th><th>Date</th><th>Student</th><th>Grade</th><th>Invoice</th><th>Method</th><th class="num">Amount</th></tr></thead>
+            <tbody>
+              ${
+                data.payments
+                  .map(
+                    (p) => `<tr><td><code>${esc(p.receipt_no)}</code></td><td>${fmtDate(p.paid_at)}</td><td>${esc(p.student_name)}</td><td>${esc(p.grade)}</td><td>${esc(p.invoice_no)}</td><td>${esc(p.payment_method.toUpperCase())}</td><td class="num"><strong>${fmtMoney(p.amount)}</strong></td></tr>`
+                  )
+                  .join('') || '<tr><td colspan="7" class="muted">No payments</td></tr>'
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  } else if (tab === 'defaulters') {
+    const data = await api(`/api/reports/defaulters?${qs}`);
+    container.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-label">Students with Pending Dues</div><div class="kpi-value">${data.total_defaulters}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Total Pending Balance</div><div class="kpi-value">${fmtMoney(data.total_balance_due)}</div></div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>Student-wise Pending Fees &amp; Defaulters</h2></div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>App No</th><th>Student</th><th>Grade</th><th>Parent</th><th>WhatsApp</th><th>Earliest Due</th><th class="num">Paid</th><th class="num">Balance Due</th><th>Last Reminder</th></tr></thead>
+            <tbody>
+              ${
+                data.records
+                  .map(
+                    (r) => `<tr><td><code>${esc(r.application_no)}</code></td><td><strong>${esc(r.student_name)}</strong></td><td>${esc(r.grade)}</td><td>${esc(r.parent_name)}</td><td>${esc(r.whatsapp_number)}</td><td>${fmtDate(r.earliest_due_date)}</td><td class="num">${fmtMoney(r.total_paid)}</td><td class="num"><strong style="color:#dc2626">${fmtMoney(r.balance_due)}</strong></td><td>${fmtDate(r.last_reminder_at)}</td></tr>`
+                  )
+                  .join('') || '<tr><td colspan="9" class="muted">No pending fee balances!</td></tr>'
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  } else if (tab === 'whatsapp') {
+    const data = await api(`/api/reports/whatsapp?${qs}`);
+    container.innerHTML = `
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><h2>Messages by Category</h2></div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>Category</th><th class="num">Count</th></tr></thead>
+              <tbody>${data.by_category.map((c) => `<tr><td>${esc(c.category.replace('_', ' '))}</td><td class="num"><strong>${c.count}</strong></td></tr>`).join('') || '<tr><td colspan="2" class="muted">No data</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2>Messages by Delivery Status</h2></div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>Status</th><th class="num">Count</th></tr></thead>
+              <tbody>${data.by_status.map((s) => `<tr><td><span class="badge badge-${esc(s.status)}">${esc(s.status)}</span></td><td class="num"><strong>${s.count}</strong></td></tr>`).join('') || '<tr><td colspan="2" class="muted">No data</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>WhatsApp Communication Audit Log (${data.records.length})</h2></div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Sent At</th><th>Recipient</th><th>Phone</th><th>Student</th><th>Category</th><th>Status</th><th>Message</th></tr></thead>
+            <tbody>
+              ${
+                data.records
+                  .map(
+                    (m) => `<tr><td>${fmtDateTime(m.sent_at)}</td><td>${esc(m.recipient_name)}</td><td>${esc(m.recipient_phone)}</td><td>${esc(m.student_name || '—')}</td><td>${esc(m.category)}</td><td><span class="badge badge-${esc(m.status)}">${esc(m.status)}</span></td><td>${esc(m.message_body)}</td></tr>`
+                  )
+                  .join('') || '<tr><td colspan="7" class="muted">No messages</td></tr>'
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  } else if (tab === 'email') {
+    const data = await api(`/api/reports/email?${qs}`);
+    container.innerHTML = `
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><h2>Emails by Category</h2></div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>Category</th><th class="num">Count</th></tr></thead>
+              <tbody>${data.by_category.map((c) => `<tr><td>${esc(c.category.replace('_', ' '))}</td><td class="num"><strong>${c.count}</strong></td></tr>`).join('') || '<tr><td colspan="2" class="muted">No data</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2>Emails by Delivery Status</h2></div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>Status</th><th class="num">Count</th></tr></thead>
+              <tbody>${data.by_status.map((s) => `<tr><td><span class="badge badge-${esc(s.status)}">${esc(s.status)}</span></td><td class="num"><strong>${s.count}</strong></td></tr>`).join('') || '<tr><td colspan="2" class="muted">No data</td></tr>'}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>Email Communication Audit Log (${data.records.length})</h2></div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Sent At</th><th>Recipient</th><th>Email</th><th>Student</th><th>Category</th><th>Subject</th><th>Status</th></tr></thead>
+            <tbody>
+              ${
+                data.records
+                  .map(
+                    (m) => `<tr><td>${fmtDateTime(m.sent_at)}</td><td>${esc(m.recipient_name)}</td><td>${esc(m.recipient_email)}</td><td>${esc(m.student_name || '—')}</td><td>${esc(m.category)}</td><td>${esc(m.subject)}</td><td><span class="badge badge-${esc(m.status)}">${esc(m.status)}</span></td></tr>`
+                  )
+                  .join('') || '<tr><td colspan="7" class="muted">No emails</td></tr>'
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+}
+
+/* ================= SETTINGS ================= */
+async function loadSettingsView() {
+  await loadSettings();
+  const s = state.settings;
+  document.getElementById('set-school-name').value = s.school_name;
+  document.getElementById('set-academic-year').value = s.academic_year;
+  document.getElementById('set-currency').value = s.currency_symbol;
+  document.getElementById('set-country-code').value = s.whatsapp_default_country_code;
+  document.getElementById('set-wa-mode').value = s.whatsapp_mode;
+  document.getElementById('set-wa-phone-id').value = s.whatsapp_phone_number_id;
+  document.getElementById('set-wa-version').value = s.whatsapp_api_version;
+  document.getElementById('set-wa-token').value = s.whatsapp_access_token;
+  document.getElementById('set-email-mode').value = s.email_mode;
+  document.getElementById('set-smtp-from').value = s.smtp_from;
+  document.getElementById('set-smtp-host').value = s.smtp_host;
+  document.getElementById('set-smtp-port').value = s.smtp_port;
+  document.getElementById('set-smtp-secure').value = s.smtp_secure;
+  document.getElementById('set-smtp-user').value = s.smtp_user;
+  document.getElementById('set-smtp-pass').value = s.smtp_pass;
+}
+
+/* ================= EVENT WIRING ================= */
+function bindEvents() {
+  document.querySelectorAll('.nav-item').forEach((btn) => {
+    btn.addEventListener('click', () => switchView(btn.dataset.view));
+  });
+
+  document.querySelectorAll('[data-goto]').forEach((btn) => {
+    btn.addEventListener('click', () => switchView(btn.dataset.goto));
+  });
+
+  document.getElementById('mobile-menu-btn').addEventListener('click', () => {
+    document.getElementById('sidebar').classList.toggle('open');
+  });
+
+  document.getElementById('modal-close-btn').addEventListener('click', closeModal);
+  document.getElementById('modal-backdrop').addEventListener('click', (e) => {
+    if (e.target.id === 'modal-backdrop') closeModal();
+  });
+
+  document.getElementById('quick-admission-btn').addEventListener('click', openNewAdmissionModal);
+  document.getElementById('adm-new-btn').addEventListener('click', openNewAdmissionModal);
+  document.getElementById('quick-wa-btn').addEventListener('click', () => switchView('whatsapp'));
+  document.getElementById('quick-email-btn').addEventListener('click', () => switchView('email'));
+
+  ['adm-search', 'adm-filter-grade', 'adm-filter-status'].forEach((id) => {
+    document.getElementById(id).addEventListener('input', loadAdmissions);
+    document.getElementById(id).addEventListener('change', loadAdmissions);
+  });
+
+  document.querySelectorAll('[data-fee-tab]').forEach((tab) => {
+    tab.addEventListener('click', async () => {
+      state.activeFeeTab = tab.dataset.feeTab;
+      document.querySelectorAll('[data-fee-tab]').forEach((t) => t.classList.toggle('active', t === tab));
+      document.querySelectorAll('.fee-panel').forEach((p) => {
+        p.classList.toggle('active', p.id === `fee-panel-${state.activeFeeTab}`);
+      });
+      await loadFeesView();
+    });
+  });
+
+  ['inv-search', 'inv-filter-grade', 'inv-filter-status'].forEach((id) => {
+    document.getElementById(id).addEventListener('input', loadInvoices);
+    document.getElementById(id).addEventListener('change', loadInvoices);
+  });
+
+  document.getElementById('pay-filter-method').addEventListener('change', loadPayments);
+  document.getElementById('pay-search-adm').addEventListener('input', loadPayments);
+
+  document.getElementById('fee-adm-lookup-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await fetchFeesByAdmissionNo(document.getElementById('fee-adm-no-input').value);
+    } catch (err) {
+      clearFeeLookup();
+      toast(err.message, 'error');
+    }
+  });
+  document.getElementById('fee-adm-clear-btn').addEventListener('click', clearFeeLookup);
+
+  document.getElementById('new-invoice-btn').addEventListener('click', openNewInvoiceModal);
+
+  document.getElementById('remind-all-btn').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/fees/remind-all', { method: 'POST' });
+      toast(`Prepared ${res.sent} of ${res.total} pending WhatsApp reminders`, 'success');
+      if (state.settings.whatsapp_mode === 'mock' && res.messages?.length) {
+        openBulkWaQueueModal(`Pending Fee Reminders (${res.messages.length})`, res.messages);
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('remind-all-email-btn').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/fees/remind-all-email', { method: 'POST' });
+      toast(
+        `Email reminders: ${res.sent} sent, ${res.skipped_no_email} skipped (no email)`,
+        'success'
+      );
+      if (state.settings.email_mode === 'mock' && res.messages?.length) {
+        openBulkEmailQueueModal(`Pending Email Reminders (${res.messages.length})`, res.messages);
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('fee-structure-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/fees/structures', {
+        method: 'POST',
+        body: JSON.stringify({
+          grade: document.getElementById('fs-grade').value,
+          title: document.getElementById('fs-title').value,
+          amount: Number(document.getElementById('fs-amount').value),
+          frequency: document.getElementById('fs-frequency').value,
+        }),
+      });
+      e.target.reset();
+      toast('Fee item added', 'success');
+      await loadStructures();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('wa-student-select').addEventListener('change', (e) => {
+    const adm = state.admissions.find((a) => String(a.id) === e.target.value);
+    if (adm) {
+      document.getElementById('wa-recipient-name').value = adm.parent_name;
+      document.getElementById('wa-recipient-phone').value = adm.whatsapp_number || adm.parent_phone;
+    }
+  });
+
+  document.getElementById('wa-template-picker').addEventListener('change', (e) => {
+    const admId = document.getElementById('wa-student-select').value;
+    const adm = state.admissions.find((a) => String(a.id) === admId);
+    const parent = adm ? adm.parent_name : 'Parent';
+    const student = adm ? adm.student_name : 'your ward';
+    const grade = adm ? adm.grade : '';
+    const school = state.settings.school_name;
+    const templates = {
+      fee_reminder: `Dear ${parent}, this is a gentle reminder regarding pending school fees for ${student}${grade ? ` (${grade})` : ''} at ${school}. Please clear the dues at your earliest convenience.`,
+      admission_docs: `Dear ${parent}, kindly submit the pending admission documents for ${student} at the ${school} office.`,
+      ptm: `Dear ${parent}, you are invited to the Parent-Teacher Meeting for ${student}${grade ? ` (${grade})` : ''} this Saturday at 10:00 AM at ${school}.`,
+      holiday: `Dear ${parent}, please note that ${school} will remain closed tomorrow on account of a public holiday.`,
+    };
+    if (templates[e.target.value]) {
+      document.getElementById('wa-message-body').value = templates[e.target.value];
+    }
+  });
+
+  document.getElementById('wa-send-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const admId = document.getElementById('wa-student-select').value;
+      const res = await api('/api/whatsapp/send', {
+        method: 'POST',
+        body: JSON.stringify({
+          admission_id: admId ? Number(admId) : null,
+          recipient_name: document.getElementById('wa-recipient-name').value,
+          recipient_phone: document.getElementById('wa-recipient-phone').value,
+          category: document.getElementById('wa-category').value,
+          message_body: document.getElementById('wa-message-body').value,
+        }),
+      });
+      toast(
+        `WhatsApp message ${res.message.status}`,
+        res.message.status === 'failed' ? 'error' : 'success',
+        res.message.wa_me_link || ''
+      );
+      await loadWhatsAppView();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('wa-bc-target').addEventListener('change', (e) => {
+    document.getElementById('wa-bc-grade-wrap').style.display =
+      e.target.value === 'grade' ? 'flex' : 'none';
+  });
+
+  document.getElementById('wa-broadcast-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api('/api/whatsapp/broadcast', {
+        method: 'POST',
+        body: JSON.stringify({
+          target: document.getElementById('wa-bc-target').value,
+          grade: document.getElementById('wa-bc-grade').value,
+          message_body: document.getElementById('wa-bc-body').value,
+        }),
+      });
+      toast(`Broadcast complete: ${res.sent} sent, ${res.failed} failed (total ${res.total})`, 'success');
+      await loadWhatsAppView();
+      if (state.settings.whatsapp_mode === 'mock' && res.messages?.length) {
+        openBulkWaQueueModal(`WhatsApp Broadcast Queue (${res.messages.length})`, res.messages);
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  ['wa-search', 'wa-filter-category'].forEach((id) => {
+    document.getElementById(id).addEventListener('input', loadWhatsAppView);
+    document.getElementById(id).addEventListener('change', loadWhatsAppView);
+  });
+
+  document.getElementById('email-student-select').addEventListener('change', (e) => {
+    const adm = state.admissions.find((a) => String(a.id) === e.target.value);
+    if (adm) {
+      document.getElementById('email-recipient-name').value = adm.parent_name;
+      document.getElementById('email-recipient-addr').value = adm.parent_email || '';
+    }
+  });
+
+  document.getElementById('email-template-picker').addEventListener('change', (e) => {
+    const admId = document.getElementById('email-student-select').value;
+    const adm = state.admissions.find((a) => String(a.id) === admId);
+    const parent = adm ? adm.parent_name : 'Parent';
+    const student = adm ? adm.student_name : 'your ward';
+    const grade = adm ? adm.grade : '';
+    const school = state.settings.school_name;
+    const templates = {
+      fee_reminder: {
+        subject: `Fee Payment Reminder — ${student}`,
+        body: `Dear ${parent},\n\nThis is a gentle reminder regarding pending school fees for ${student}${grade ? ` (${grade})` : ''} at ${school}. Please clear the dues at your earliest convenience.\n\nRegards,\n${school}`,
+      },
+      admission_docs: {
+        subject: `Admission Documents Reminder — ${student}`,
+        body: `Dear ${parent},\n\nKindly submit the pending admission documents for ${student} at the ${school} office.\n\nRegards,\n${school}`,
+      },
+      ptm: {
+        subject: `Parent-Teacher Meeting Notice — ${student}`,
+        body: `Dear ${parent},\n\nYou are invited to the Parent-Teacher Meeting for ${student}${grade ? ` (${grade})` : ''} this Saturday at 10:00 AM at ${school}.\n\nRegards,\n${school}`,
+      },
+      holiday: {
+        subject: `School Holiday Notice — ${school}`,
+        body: `Dear ${parent},\n\nPlease note that ${school} will remain closed tomorrow on account of a public holiday.\n\nRegards,\n${school}`,
+      },
+    };
+    const tpl = templates[e.target.value];
+    if (tpl) {
+      document.getElementById('email-subject').value = tpl.subject;
+      document.getElementById('email-message-body').value = tpl.body;
+    }
+  });
+
+  document.getElementById('email-send-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const admId = document.getElementById('email-student-select').value;
+      const res = await api('/api/email/send', {
+        method: 'POST',
+        body: JSON.stringify({
+          admission_id: admId ? Number(admId) : null,
+          recipient_name: document.getElementById('email-recipient-name').value,
+          recipient_email: document.getElementById('email-recipient-addr').value,
+          category: document.getElementById('email-category').value,
+          subject: document.getElementById('email-subject').value,
+          message_body: document.getElementById('email-message-body').value,
+        }),
+      });
+      toast(
+        `Email ${res.message.status}`,
+        res.message.status === 'failed' ? 'error' : 'success',
+        state.settings.email_mode === 'mock' ? res.message.mailto_link || '' : '',
+        'Open in Email →'
+      );
+      await loadEmailView();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('email-bc-target').addEventListener('change', (e) => {
+    document.getElementById('email-bc-grade-wrap').style.display =
+      e.target.value === 'grade' ? 'flex' : 'none';
+  });
+
+  document.getElementById('email-broadcast-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api('/api/email/broadcast', {
+        method: 'POST',
+        body: JSON.stringify({
+          target: document.getElementById('email-bc-target').value,
+          grade: document.getElementById('email-bc-grade').value,
+          subject: document.getElementById('email-bc-subject').value,
+          message_body: document.getElementById('email-bc-body').value,
+        }),
+      });
+      toast(
+        `Email broadcast: ${res.sent} sent, ${res.failed} failed, ${res.skipped_no_email} skipped`,
+        'success'
+      );
+      await loadEmailView();
+      if (state.settings.email_mode === 'mock' && res.messages?.length) {
+        openBulkEmailQueueModal(`Email Broadcast Queue (${res.messages.length})`, res.messages);
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  ['email-search', 'email-filter-category'].forEach((id) => {
+    document.getElementById(id).addEventListener('input', loadEmailView);
+    document.getElementById(id).addEventListener('change', loadEmailView);
+  });
+
+  document.querySelectorAll('[data-rep-tab]').forEach((tab) => {
+    tab.addEventListener('click', async () => {
+      state.activeReportTab = tab.dataset.repTab;
+      document.querySelectorAll('[data-rep-tab]').forEach((t) => t.classList.toggle('active', t === tab));
+      await loadReportsView();
+    });
+  });
+
+  document.getElementById('rep-apply-btn').addEventListener('click', loadReportsView);
+  document.getElementById('rep-reset-btn').addEventListener('click', () => {
+    document.getElementById('rep-from').value = '';
+    document.getElementById('rep-to').value = '';
+    document.getElementById('rep-grade').value = '';
+    loadReportsView();
+  });
+
+  document.getElementById('rep-export-csv-btn').addEventListener('click', () => {
+    const typeMap = {
+      summary: 'fees',
+      admissions: 'admissions',
+      fees: 'fees',
+      defaulters: 'defaulters',
+      whatsapp: 'whatsapp',
+      email: 'email',
+    };
+    const exportType = typeMap[state.activeReportTab] || 'fees';
+    window.location.href = `/api/reports/export/${exportType}?${getReportQueryString()}`;
+  });
+
+  document.getElementById('rep-print-btn').addEventListener('click', () => window.print());
+
+  document.getElementById('settings-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          school_name: document.getElementById('set-school-name').value,
+          academic_year: document.getElementById('set-academic-year').value,
+          currency_symbol: document.getElementById('set-currency').value,
+          whatsapp_default_country_code: document.getElementById('set-country-code').value,
+          whatsapp_mode: document.getElementById('set-wa-mode').value,
+          whatsapp_phone_number_id: document.getElementById('set-wa-phone-id').value,
+          whatsapp_api_version: document.getElementById('set-wa-version').value,
+          whatsapp_access_token: document.getElementById('set-wa-token').value,
+          email_mode: document.getElementById('set-email-mode').value,
+          smtp_from: document.getElementById('set-smtp-from').value,
+          smtp_host: document.getElementById('set-smtp-host').value,
+          smtp_port: document.getElementById('set-smtp-port').value,
+          smtp_secure: document.getElementById('set-smtp-secure').value,
+          smtp_user: document.getElementById('set-smtp-user').value,
+          smtp_pass: document.getElementById('set-smtp-pass').value,
+        }),
+      });
+      await loadSettings();
+      toast('Settings saved', 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('wa-test-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const phone = document.getElementById('wa-test-phone').value;
+    const resultEl = document.getElementById('wa-test-result');
+    resultEl.innerHTML = 'Sending test message...';
+    try {
+      const res = await api('/api/whatsapp/send', {
+        method: 'POST',
+        body: JSON.stringify({
+          recipient_name: 'Test Recipient',
+          recipient_phone: phone,
+          category: 'custom',
+          message_body: `Test notification from ${state.settings.school_name} (SchoolDesk).`,
+        }),
+      });
+      const m = res.message;
+      if (m.status === 'failed') {
+        resultEl.innerHTML = `<span style="color:#dc2626;">Failed: ${esc(m.error_message || 'Unknown error')}</span>`;
+        toast('Test message failed', 'error');
+      } else if (m.provider === 'mock') {
+        resultEl.innerHTML = `Sandbox logged (${esc(m.external_message_id)}). <a class="btn btn-sm btn-whatsapp" href="${esc(m.wa_me_link)}" target="_blank" rel="noopener">Open in WhatsApp (wa.me) →</a>`;
+        toast('Sandbox test ready', 'success', m.wa_me_link);
+      } else {
+        resultEl.innerHTML = `<span style="color:#15803d;">Delivered via Meta Cloud API (${esc(m.external_message_id)})</span>`;
+        toast('Test message sent via Meta Cloud API', 'success');
+      }
+    } catch (err) {
+      resultEl.innerHTML = `<span style="color:#dc2626;">${esc(err.message)}</span>`;
+      toast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('email-test-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const addr = document.getElementById('email-test-addr').value;
+    const resultEl = document.getElementById('email-test-result');
+    resultEl.innerHTML = 'Sending test email...';
+    try {
+      const res = await api('/api/email/send', {
+        method: 'POST',
+        body: JSON.stringify({
+          recipient_name: 'Test Recipient',
+          recipient_email: addr,
+          category: 'custom',
+          subject: `Test Email from ${state.settings.school_name}`,
+          message_body: `This is a test email notification from ${state.settings.school_name} (SchoolDesk).`,
+        }),
+      });
+      const m = res.message;
+      if (m.status === 'failed') {
+        resultEl.innerHTML = `<span style="color:#dc2626;">Failed: ${esc(m.error_message || 'Unknown error')}</span>`;
+        toast('Test email failed', 'error');
+      } else if (m.provider === 'mock') {
+        resultEl.innerHTML = `Sandbox logged (${esc(m.external_message_id)}). <a class="btn btn-sm btn-primary" href="${esc(m.mailto_link)}" target="_blank" rel="noopener">Open in Email (mailto) →</a>`;
+        toast('Email sandbox test ready', 'success', m.mailto_link, 'Open in Email →');
+      } else {
+        resultEl.innerHTML = `<span style="color:#15803d;">Sent via SMTP (${esc(m.external_message_id)})</span>`;
+        toast('Test email sent via SMTP', 'success');
+      }
+    } catch (err) {
+      resultEl.innerHTML = `<span style="color:#dc2626;">${esc(err.message)}</span>`;
+      toast(err.message, 'error');
+    }
+  });
+}
+
+async function init() {
+  populateGradeSelects();
+  bindEvents();
+  await loadSettings();
+  await switchView('dashboard');
+}
+
+init().catch((err) => {
+  console.error(err);
+  toast(err.message, 'error');
+});

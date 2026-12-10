@@ -1,0 +1,374 @@
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+import type { AddressInfo } from 'node:net';
+import { createApp } from '../src/app.ts';
+import { createDatabase } from '../src/db.ts';
+
+describe('SchoolDesk Node.ts API', () => {
+  const db = createDatabase(':memory:');
+  const { server } = createApp(db);
+  let baseUrl = '';
+  let createdAdmissionId = 0;
+  let createdInvoiceId = 0;
+
+  before(async () => {
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address() as AddressInfo;
+        baseUrl = `http://127.0.0.1:${addr.port}`;
+        resolve();
+      });
+    });
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+    db.close();
+  });
+
+  it('serves the frontend HTML and health endpoint', async () => {
+    const htmlRes = await fetch(`${baseUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.ok(html.includes('SchoolDesk'));
+
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const health = (await healthRes.json()) as { ok: boolean };
+    assert.equal(health.ok, true);
+  });
+
+  it('creates an admission with WhatsApp welcome and auto-generates grade fee invoices on enrollment', async () => {
+    const createRes = await fetch(`${baseUrl}/api/admissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        student_name: 'Riya Kapoor',
+        grade: 'Grade 5',
+        parent_name: 'Vikram Kapoor',
+        parent_phone: '9810012345',
+        status: 'enrolled',
+        sendWhatsAppWelcome: true,
+        autoGenerateFees: true,
+      }),
+    });
+
+    assert.equal(createRes.status, 201);
+    const data = (await createRes.json()) as {
+      admission: { id: number; application_no: string; whatsapp_number: string; status: string };
+      generated_invoices: Array<{ id: number; title: string; total_amount: number }>;
+      whatsapp_message: { status: string; wa_me_link: string } | null;
+    };
+
+    createdAdmissionId = data.admission.id;
+    assert.ok(data.admission.application_no.startsWith('ADM-'));
+    assert.equal(data.admission.whatsapp_number, '919810012345');
+    assert.equal(data.admission.status, 'enrolled');
+    assert.ok(data.generated_invoices.length >= 2);
+    assert.ok(data.whatsapp_message);
+    assert.equal(data.whatsapp_message.status, 'delivered');
+    assert.ok(data.whatsapp_message.wa_me_link.startsWith('https://wa.me/919810012345'));
+
+    createdInvoiceId = data.generated_invoices[0].id;
+  });
+
+  it('records partial payment with WhatsApp receipt and rejects overpayment', async () => {
+    const payRes = await fetch(`${baseUrl}/api/fees/payments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        invoice_id: createdInvoiceId,
+        amount: 2500,
+        payment_method: 'upi',
+        reference_no: 'UPI-TEST-1',
+        sendWhatsAppReceipt: true,
+      }),
+    });
+
+    assert.equal(payRes.status, 201);
+    const payData = (await payRes.json()) as {
+      payment: { receipt_no: string; amount: number };
+      invoice: { paid_amount: number; balance_amount: number; status: string };
+      whatsapp_message: { category: string; status: string } | null;
+    };
+
+    assert.ok(payData.payment.receipt_no.startsWith('RCPT-'));
+    assert.equal(payData.invoice.paid_amount, 2500);
+    assert.equal(payData.invoice.status, 'partial');
+    assert.equal(payData.whatsapp_message?.category, 'fee_receipt');
+
+    // Attempt overpayment
+    const overRes = await fetch(`${baseUrl}/api/fees/payments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        invoice_id: createdInvoiceId,
+        amount: 999999,
+        payment_method: 'cash',
+      }),
+    });
+    assert.equal(overRes.status, 400);
+  });
+
+  it('sends fee reminder and bulk WhatsApp broadcast', async () => {
+    const remindRes = await fetch(`${baseUrl}/api/fees/invoices/${createdInvoiceId}/remind`, {
+      method: 'POST',
+    });
+    assert.equal(remindRes.status, 201);
+    const remindData = (await remindRes.json()) as {
+      whatsapp_message: { category: string; admission_id: number };
+    };
+    assert.equal(remindData.whatsapp_message.category, 'fee_reminder');
+    assert.equal(remindData.whatsapp_message.admission_id, createdAdmissionId);
+
+    const bcRes = await fetch(`${baseUrl}/api/whatsapp/broadcast`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        target: 'grade',
+        grade: 'Grade 5',
+        message_body: 'Hello {{parent_name}}, PTM for {{student_name}} ({{grade}}) is on Saturday.',
+      }),
+    });
+    assert.equal(bcRes.status, 200);
+    const bcData = (await bcRes.json()) as { total: number; sent: number; failed: number };
+    assert.ok(bcData.total >= 2);
+    assert.equal(bcData.sent, bcData.total);
+    assert.equal(bcData.failed, 0);
+  });
+
+  it('returns all JSON reports and valid CSV exports', async () => {
+    const endpoints = [
+      '/api/reports/summary',
+      '/api/reports/admissions',
+      '/api/reports/fees',
+      '/api/reports/defaulters',
+      '/api/reports/whatsapp',
+    ];
+    for (const ep of endpoints) {
+      const res = await fetch(`${baseUrl}${ep}`);
+      assert.equal(res.status, 200, `Expected 200 for ${ep}`);
+      const json = (await res.json()) as Record<string, unknown>;
+      assert.ok(typeof json === 'object' && json !== null);
+    }
+
+    const csvTypes = ['admissions', 'fees', 'payments', 'defaulters', 'whatsapp'];
+    for (const type of csvTypes) {
+      const res = await fetch(`${baseUrl}/api/reports/export/${type}`);
+      assert.equal(res.status, 200, `Expected 200 for CSV ${type}`);
+      const contentType = res.headers.get('content-type') || '';
+      assert.ok(contentType.includes('text/csv'));
+      const csv = await res.text();
+      assert.ok(csv.includes('\r\n') || csv.includes(','));
+    }
+  });
+
+  it('enforces unique fee structures per class and dropdown-only class values', async () => {
+    // Reject non-dropdown class on fee structure
+    const badClassFeeRes = await fetch(`${baseUrl}/api/fees/structures`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        grade: 'Custom Class 99',
+        title: 'Tuition Fee',
+        amount: 5000,
+      }),
+    });
+    assert.equal(badClassFeeRes.status, 400);
+
+    // Reject non-dropdown class on admission
+    const badClassAdmRes = await fetch(`${baseUrl}/api/admissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        student_name: 'Test Student',
+        grade: 'Random Class',
+        parent_name: 'Test Parent',
+        parent_phone: '9876500001',
+      }),
+    });
+    assert.equal(badClassAdmRes.status, 400);
+
+    // Create a valid unique fee structure
+    const createOkRes = await fetch(`${baseUrl}/api/fees/structures`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        grade: 'Grade 2',
+        title: 'Transport Fee',
+        amount: 3000,
+        frequency: 'monthly',
+      }),
+    });
+    assert.equal(createOkRes.status, 201);
+
+    // Reject duplicate (case-insensitive / trimmed) fee structure for the same class
+    const dupRes = await fetch(`${baseUrl}/api/fees/structures`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        grade: 'Grade 2',
+        title: '  transport fee  ',
+        amount: 3500,
+        frequency: 'monthly',
+      }),
+    });
+    assert.equal(dupRes.status, 409);
+  });
+
+  it('fetches all fees, grade structures, and payments by admission number', async () => {
+    const res = await fetch(`${baseUrl}/api/fees/by-admission/adm-2026-0001`);
+    assert.equal(res.status, 200);
+    const data = (await res.json()) as {
+      admission: { application_no: string; student_name: string; grade: string };
+      grade_structures: Array<{ title: string }>;
+      invoices: Array<{ invoice_no: string }>;
+      payments: Array<{ receipt_no: string }>;
+      totals: { net_billed: number; total_paid: number; total_balance: number };
+    };
+    assert.equal(data.admission.application_no, 'ADM-2026-0001');
+    assert.ok(data.grade_structures.length >= 2);
+    assert.ok(data.invoices.length >= 2);
+    assert.ok(data.payments.length >= 2);
+    assert.equal(data.totals.net_billed, 26500);
+
+    // Suffix match (e.g. '0002' -> 'ADM-2026-0002')
+    const suffixRes = await fetch(`${baseUrl}/api/fees/by-admission/0002`);
+    assert.equal(suffixRes.status, 200);
+    const suffixData = (await suffixRes.json()) as {
+      admission: { application_no: string };
+    };
+    assert.equal(suffixData.admission.application_no, 'ADM-2026-0002');
+
+    // Missing admission number -> 404
+    const missingRes = await fetch(`${baseUrl}/api/fees/by-admission/ADM-9999-9999`);
+    assert.equal(missingRes.status, 404);
+  });
+
+  it('handles individual student special fees, discounts, and deletion guards', async () => {
+    const createRes = await fetch(`${baseUrl}/api/fees/invoices`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        admission_id: createdAdmissionId,
+        title: 'Transport / Bus Fee',
+        total_amount: 4000,
+        discount_amount: 500,
+        due_date: '2026-12-30',
+        sendWhatsAppNotice: true,
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()) as {
+      invoice: { id: number; title: string; balance_amount: number };
+      whatsapp_message: { status: string; category: string } | null;
+    };
+    assert.equal(created.invoice.title, 'Transport / Bus Fee');
+    assert.equal(created.invoice.balance_amount, 3500);
+    assert.equal(created.whatsapp_message?.status, 'delivered');
+
+    // Update special fee discount
+    const patchRes = await fetch(`${baseUrl}/api/fees/invoices/${created.invoice.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ discount_amount: 1000 }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patched = (await patchRes.json()) as {
+      invoice: { discount_amount: number; balance_amount: number };
+    };
+    assert.equal(patched.invoice.discount_amount, 1000);
+    assert.equal(patched.invoice.balance_amount, 3000);
+
+    // Delete unpaid special fee succeeds
+    const delUnpaidRes = await fetch(`${baseUrl}/api/fees/invoices/${created.invoice.id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delUnpaidRes.status, 200);
+
+    // Attempting to delete a partially paid invoice fails with 400
+    const delPaidRes = await fetch(`${baseUrl}/api/fees/invoices/${createdInvoiceId}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delPaidRes.status, 400);
+  });
+
+  it('supports email communication, receipts, reminders, broadcasts, and reports', async () => {
+    // Send direct email in mock mode
+    const sendRes = await fetch(`${baseUrl}/api/email/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipient_name: 'Parent Test',
+        recipient_email: 'parent.test@example.com',
+        category: 'announcement',
+        subject: 'School Notice',
+        message_body: 'Tomorrow is annual sports day.',
+      }),
+    });
+    assert.equal(sendRes.status, 201);
+    const sentData = (await sendRes.json()) as {
+      message: { status: string; mailto_link: string; provider: string };
+    };
+    assert.equal(sentData.message.status, 'delivered');
+    assert.equal(sentData.message.provider, 'mock');
+    assert.ok(sentData.message.mailto_link.startsWith('mailto:parent.test@example.com'));
+
+    // Reject invalid email
+    const badEmailRes = await fetch(`${baseUrl}/api/email/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipient_name: 'Bad',
+        recipient_email: 'not-an-email',
+        subject: 'Hi',
+        message_body: 'Body',
+      }),
+    });
+    assert.equal(badEmailRes.status, 400);
+
+    // Send email fee reminder for a seeded student with email
+    const invRes = await fetch(`${baseUrl}/api/fees/invoices?status=overdue`);
+    const invData = (await invRes.json()) as { invoices: Array<{ id: number }> };
+    assert.ok(invData.invoices.length >= 1);
+    const remindEmailRes = await fetch(
+      `${baseUrl}/api/fees/invoices/${invData.invoices[0].id}/remind-email`,
+      { method: 'POST' }
+    );
+    assert.equal(remindEmailRes.status, 201);
+    const remindJson = (await remindEmailRes.json()) as {
+      email_message: { category: string; status: string };
+    };
+    assert.equal(remindJson.email_message.category, 'fee_reminder');
+    assert.equal(remindJson.email_message.status, 'delivered');
+
+    // Bulk email broadcast
+    const bcRes = await fetch(`${baseUrl}/api/email/broadcast`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        target: 'all_enrolled',
+        subject: 'Update for {{student_name}}',
+        message_body: 'Dear {{parent_name}}, update for {{grade}}.',
+      }),
+    });
+    assert.equal(bcRes.status, 200);
+    const bcData = (await bcRes.json()) as { sent: number; failed: number };
+    assert.ok(bcData.sent >= 3);
+    assert.equal(bcData.failed, 0);
+
+    // Email report JSON & CSV
+    const repRes = await fetch(`${baseUrl}/api/reports/email`);
+    assert.equal(repRes.status, 200);
+    const repData = (await repRes.json()) as { records: unknown[] };
+    assert.ok(repData.records.length >= 4);
+
+    const csvRes = await fetch(`${baseUrl}/api/reports/export/email`);
+    assert.equal(csvRes.status, 200);
+    assert.ok((csvRes.headers.get('content-type') || '').includes('text/csv'));
+    const csv = await csvRes.text();
+    assert.ok(csv.includes('Recipient Email'));
+  });
+});

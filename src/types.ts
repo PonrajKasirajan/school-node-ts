@@ -1,0 +1,229 @@
+export const SCHOOL_GRADES = [
+  'Nursery',
+  'KG',
+  'Grade 1',
+  'Grade 2',
+  'Grade 3',
+  'Grade 4',
+  'Grade 5',
+  'Grade 6',
+  'Grade 7',
+  'Grade 8',
+  'Grade 9',
+  'Grade 10',
+  'Grade 11',
+  'Grade 12',
+] as const;
+
+export type AdmissionStatus =
+  | 'applied'
+  | 'under_review'
+  | 'approved'
+  | 'enrolled'
+  | 'rejected';
+
+export type FeeFrequency = 'one_time' | 'monthly' | 'quarterly' | 'annual';
+
+export type InvoiceStatus = 'unpaid' | 'partial' | 'paid' | 'overdue';
+
+export type PaymentMethod = 'cash' | 'upi' | 'bank_transfer' | 'card' | 'cheque';
+
+export type WhatsAppCategory =
+  | 'admission'
+  | 'fee_reminder'
+  | 'fee_receipt'
+  | 'announcement'
+  | 'custom';
+
+export type WhatsAppProvider = 'mock' | 'cloud_api' | 'wa_me';
+
+export type WhatsAppMessageStatus =
+  | 'queued'
+  | 'sent'
+  | 'delivered'
+  | 'read'
+  | 'failed';
+
+export type EmailProvider = 'mock' | 'smtp';
+
+export type EmailMessageStatus = 'queued' | 'sent' | 'delivered' | 'failed';
+
+export interface SchoolSettings {
+  school_name: string;
+  academic_year: string;
+  currency_symbol: string;
+  whatsapp_mode: 'mock' | 'cloud_api';
+  whatsapp_phone_number_id: string;
+  whatsapp_access_token: string;
+  whatsapp_api_version: string;
+  whatsapp_default_country_code: string;
+  email_mode: 'mock' | 'smtp';
+  smtp_host: string;
+  smtp_port: string;
+  smtp_secure: 'true' | 'false';
+  smtp_user: string;
+  smtp_pass: string;
+  smtp_from: string;
+}
+
+export interface Admission {
+  id: number;
+  application_no: string;
+  student_name: string;
+  dob: string;
+  gender: string;
+  grade: string;
+  parent_name: string;
+  parent_phone: string;
+  whatsapp_number: string;
+  parent_email: string;
+  address: string;
+  previous_school: string;
+  status: AdmissionStatus;
+  notes: string;
+  applied_at: string;
+  enrolled_at: string | null;
+  updated_at: string;
+}
+
+export interface CreateAdmissionInput {
+  student_name: string;
+  dob?: string;
+  gender?: string;
+  grade: string;
+  parent_name: string;
+  parent_phone: string;
+  whatsapp_number?: string;
+  parent_email?: string;
+  address?: string;
+  previous_school?: string;
+  status?: AdmissionStatus;
+  notes?: string;
+  sendWhatsAppWelcome?: boolean;
+  sendEmailWelcome?: boolean;
+  autoGenerateFees?: boolean;
+}
+
+export interface UpdateAdmissionInput {
+  student_name?: string;
+  dob?: string;
+  gender?: string;
+  grade?: string;
+  parent_name?: string;
+  parent_phone?: string;
+  whatsapp_number?: string;
+  parent_email?: string;
+  address?: string;
+  previous_school?: string;
+  status?: AdmissionStatus;
+  notes?: string;
+  sendWhatsAppStatusUpdate?: boolean;
+  sendEmailStatusUpdate?: boolean;
+  autoGenerateFees?: boolean;
+}
+
+export interface FeeStructure {
+  id: number;
+  grade: string;
+  title: string;
+  amount: number;
+  frequency: FeeFrequency;
+  is_mandatory: number;
+}
+
+export interface FeeInvoice {
+  id: number;
+  invoice_no: string;
+  admission_id: number;
+  title: string;
+  total_amount: number;
+  discount_amount: number;
+  paid_amount: number;
+  due_date: string;
+  status: InvoiceStatus;
+  created_at: string;
+  student_name?: string;
+  application_no?: string;
+  grade?: string;
+  parent_name?: string;
+  whatsapp_number?: string;
+  parent_email?: string;
+  balance_amount?: number;
+}
+
+export interface FeePayment {
+  id: number;
+  receipt_no: string;
+  invoice_id: number;
+  admission_id: number;
+  amount: number;
+  payment_method: PaymentMethod;
+  reference_no: string;
+  notes: string;
+  paid_at: string;
+  student_name?: string;
+  grade?: string;
+  invoice_no?: string;
+  invoice_title?: string;
+}
+
+export interface WhatsAppMessage {
+  id: number;
+  admission_id: number | null;
+  recipient_name: string;
+  recipient_phone: string;
+  category: WhatsAppCategory;
+  template_name: string;
+  message_body: string;
+  provider: WhatsAppProvider;
+  status: WhatsAppMessageStatus;
+  external_message_id: string;
+  error_message: string;
+  wa_me_link: string;
+  sent_at: string;
+  student_name?: string;
+  grade?: string;
+}
+
+export interface SendWhatsAppInput {
+  admission_id?: number | null;
+  recipient_name: string;
+  recipient_phone: string;
+  category?: WhatsAppCategory;
+  template_name?: string;
+  message_body: string;
+}
+
+export interface EmailMessage {
+  id: number;
+  admission_id: number | null;
+  recipient_name: string;
+  recipient_email: string;
+  category: WhatsAppCategory;
+  subject: string;
+  message_body: string;
+  provider: EmailProvider;
+  status: EmailMessageStatus;
+  external_message_id: string;
+  error_message: string;
+  mailto_link: string;
+  sent_at: string;
+  student_name?: string;
+  grade?: string;
+}
+
+export interface SendEmailInput {
+  admission_id?: number | null;
+  recipient_name: string;
+  recipient_email: string;
+  category?: WhatsAppCategory;
+  subject: string;
+  message_body: string;
+}
+
+export interface ReportFilter {
+  from?: string;
+  to?: string;
+  grade?: string;
+  status?: string;
+}

@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: schooldesk-node-ts
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: WHATSAPP_MODE
+        value: mock
+      - key: EMAIL_MODE
+        value: mock

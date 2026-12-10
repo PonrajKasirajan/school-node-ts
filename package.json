@@ -1,0 +1,25 @@
+{
+  "name": "school-node-ts",
+  "version": "1.0.0",
+  "description": "Simple School Application for Admissions, Fees, WhatsApp Communication, and Reports in Node.ts",
+  "type": "module",
+  "main": "src/server.ts",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "test": "node --test tests/*.test.ts"
+  },
+  "keywords": [
+    "school-management",
+    "admissions",
+    "fees",
+    "whatsapp",
+    "reports",
+    "typescript",
+    "nodejs"
+  ],
+  "license": "MIT"
+}
