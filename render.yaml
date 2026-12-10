@@ -11,16 +11,3 @@ services:
         value: mock
       - key: EMAIL_MODE
         value: mock
-
-  - type: web
-    name: butterfly-kids
-    runtime: docker
-    plan: free
-    healthCheckPath: /api/health
-    envVars:
-      - key: HOST
-        value: 0.0.0.0
-      - key: WHATSAPP_MODE
-        value: mock
-      - key: EMAIL_MODE
-        value: mock
