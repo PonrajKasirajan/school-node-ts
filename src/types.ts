@@ -15,6 +15,58 @@ export const SCHOOL_GRADES = [
   'Grade 12',
 ] as const;
 
+export const STAFF_ROLES = [
+  'super_admin',
+  'admin',
+  'chairman',
+  'principal',
+  'teacher',
+  'staff',
+] as const;
+
+export type StaffRole = (typeof STAFF_ROLES)[number];
+
+export interface User {
+  id: number;
+  tenant_id: number | null;
+  username: string;
+  full_name: string;
+  email: string;
+  role: StaffRole;
+  password_hash: string;
+  is_active: number;
+  created_at: string;
+}
+
+export interface PublicUser {
+  id: number;
+  tenant_id: number | null;
+  username: string;
+  full_name: string;
+  email: string;
+  role: StaffRole;
+  is_active: number;
+  created_at: string;
+  tenant_name?: string;
+}
+
+export interface CreateUserInput {
+  tenant_id?: number | null;
+  username: string;
+  full_name: string;
+  email?: string;
+  role: StaffRole;
+  password: string;
+}
+
+export interface UpdateUserInput {
+  full_name?: string;
+  email?: string;
+  role?: StaffRole;
+  password?: string;
+  is_active?: boolean;
+}
+
 export type AdmissionStatus =
   | 'applied'
   | 'under_review'

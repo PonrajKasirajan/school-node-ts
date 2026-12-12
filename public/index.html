@@ -7,7 +7,40 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <!-- LOGIN SCREEN -->
+  <div id="login-screen" class="login-screen">
+    <div class="login-card">
+      <div class="login-brand">
+        <img id="login-logo-img" class="brand-logo" alt="School Logo" style="display:none; width:52px; height:52px;" />
+        <div id="login-logo-fallback" class="brand-mark" style="width:52px; height:52px; font-size:18px;">SD</div>
+        <div>
+          <h1 id="login-school-name" style="margin:0; font-size:20px;">SchoolDesk</h1>
+          <div id="login-school-tagline" class="muted">Sign in with your school role account</div>
+          <div id="login-school-address" class="muted" style="margin-top:2px;"></div>
+        </div>
+      </div>
+
+      <form id="login-form" class="stack-form">
+        <div class="form-row">
+          <label>Username or Email *</label>
+          <input type="text" id="login-username" class="input" placeholder="e.g. admin, principal, teacher, superadmin" required autocomplete="username" />
+        </div>
+        <div class="form-row">
+          <label>Password *</label>
+          <input type="password" id="login-password" class="input" placeholder="Enter password" required autocomplete="current-password" />
+        </div>
+        <div id="login-error" class="muted" style="color:#dc2626; display:none;"></div>
+        <button type="submit" class="btn btn-primary" style="justify-content:center; padding:10px 14px;">Sign In</button>
+      </form>
+
+      <div class="login-demo-box">
+        <div class="muted" style="font-weight:600; margin-bottom:8px;">Quick Demo Role Login:</div>
+        <div class="demo-role-grid" id="demo-role-buttons"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="app-shell" id="app-shell" style="display:none;">
     <aside class="sidebar" id="sidebar">
       <div class="brand">
         <img id="sidebar-logo-img" class="brand-logo" alt="School Logo" style="display:none;" />
@@ -19,8 +52,8 @@
         </div>
       </div>
 
-      <div class="tenant-box">
-        <label class="tenant-label" for="tenant-switcher">Active School Tenant</label>
+      <div class="tenant-box" id="tenant-box" style="display:none;">
+        <label class="tenant-label" for="tenant-switcher">Active School Tenant (Super Admin)</label>
         <div style="display:flex; gap:6px;">
           <select id="tenant-switcher" class="tenant-select"></select>
           <button type="button" class="btn btn-sm btn-secondary" id="new-tenant-btn" title="Add New School Tenant" style="padding:5px 8px;">+</button>
@@ -46,12 +79,22 @@
         <button class="nav-item" data-view="reports">
           <span class="nav-icon">📑</span><span>All Reports</span>
         </button>
+        <button class="nav-item" data-view="staff">
+          <span class="nav-icon">👥</span><span>Staff &amp; Roles</span>
+        </button>
         <button class="nav-item" data-view="settings">
           <span class="nav-icon">⚙️</span><span>Settings</span>
         </button>
       </nav>
 
       <div class="sidebar-footer">
+        <div class="user-card" id="sidebar-user-card">
+          <div style="min-width:0;">
+            <div class="user-name" id="sidebar-user-name">User</div>
+            <div class="user-role" id="sidebar-user-role">Role</div>
+          </div>
+          <button type="button" class="btn btn-sm btn-secondary" id="logout-btn" style="padding:4px 8px;">Sign Out</button>
+        </div>
         <div class="wa-status-pill" id="wa-mode-pill">WhatsApp: Mock Sandbox</div>
         <div class="wa-status-pill" id="email-mode-pill" style="margin-top:6px; background:rgba(37,99,235,0.22); color:#bfdbfe;">Email: Mock Sandbox</div>
       </div>
@@ -625,6 +668,35 @@ Regards,
 
         <div class="card report-letterhead" id="report-letterhead"></div>
         <div id="report-content"></div>
+      </section>
+
+      <!-- VIEW: STAFF & ROLES -->
+      <section class="view" id="view-staff">
+        <div class="card">
+          <div class="toolbar">
+            <div>
+              <h2 style="margin:0; font-size:16px;">Staff &amp; Role Accounts</h2>
+              <div class="muted">Manage Admin, Chairman, Principal, Teacher, and Staff logins for this school</div>
+            </div>
+            <button class="btn btn-primary" id="new-staff-btn">+ Add Staff Account</button>
+          </div>
+          <div class="table-wrap">
+            <table class="table" id="staff-table">
+              <thead>
+                <tr>
+                  <th>Full Name</th>
+                  <th>Username</th>
+                  <th>Email</th>
+                  <th>Role</th>
+                  <th>Scope</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
       </section>
 
       <!-- VIEW: SETTINGS -->

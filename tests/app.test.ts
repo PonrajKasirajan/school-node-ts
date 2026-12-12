@@ -8,8 +8,33 @@ describe('SchoolDesk Node.ts API', () => {
   const db = createDatabase(':memory:');
   const { server } = createApp(db);
   let baseUrl = '';
+  let superToken = '';
   let createdAdmissionId = 0;
   let createdInvoiceId = 0;
+
+  async function loginAs(username: string, password: string) {
+    const res = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      token?: string;
+      user?: { id: number; username: string; role: string; tenant_id: number | null };
+      permissions?: string[];
+      tenant?: { id: number; slug: string } | null;
+      error?: string;
+    };
+    return { status: res.status, body };
+  }
+
+  function apiFetch(path: string, options: RequestInit = {}, token = superToken) {
+    const headers = new Headers(options.headers || {});
+    if (token && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    return fetch(`${baseUrl}${path}`, { ...options, headers });
+  }
 
   before(async () => {
     await new Promise<void>((resolve) => {
@@ -19,6 +44,11 @@ describe('SchoolDesk Node.ts API', () => {
         resolve();
       });
     });
+
+    const login = await loginAs('superadmin', 'SuperAdmin@123');
+    assert.equal(login.status, 200);
+    assert.ok(login.body.token);
+    superToken = login.body.token;
   });
 
   after(async () => {
@@ -28,20 +58,36 @@ describe('SchoolDesk Node.ts API', () => {
     db.close();
   });
 
-  it('serves the frontend HTML and health endpoint', async () => {
+  it('serves the frontend HTML, public health, auth context, and requires auth on protected APIs', async () => {
     const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.ok(html.includes('SchoolDesk'));
+    assert.ok(html.includes('login-screen'));
 
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthRes.status, 200);
     const health = (await healthRes.json()) as { ok: boolean };
     assert.equal(health.ok, true);
+
+    const ctxRes = await fetch(`${baseUrl}/api/auth/context?tenant=butterfly-kids`);
+    assert.equal(ctxRes.status, 200);
+    const ctx = (await ctxRes.json()) as {
+      tenant: { slug: string; name: string; address: string; logo_url: string };
+    };
+    assert.equal(ctx.tenant.slug, 'butterfly-kids');
+    assert.equal(ctx.tenant.name, 'Butterfly Kids Pre-School');
+    assert.ok(ctx.tenant.logo_url.startsWith('data:image/svg+xml'));
+
+    // Unauthenticated API calls must return 401
+    const unauthAdm = await fetch(`${baseUrl}/api/admissions`);
+    assert.equal(unauthAdm.status, 401);
+    const unauthTenants = await fetch(`${baseUrl}/api/tenants`);
+    assert.equal(unauthTenants.status, 401);
   });
 
   it('creates an admission with WhatsApp welcome and auto-generates grade fee invoices on enrollment', async () => {
-    const createRes = await fetch(`${baseUrl}/api/admissions`, {
+    const createRes = await apiFetch('/api/admissions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -75,7 +121,7 @@ describe('SchoolDesk Node.ts API', () => {
   });
 
   it('records partial payment with WhatsApp receipt and rejects overpayment', async () => {
-    const payRes = await fetch(`${baseUrl}/api/fees/payments`, {
+    const payRes = await apiFetch('/api/fees/payments', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -100,7 +146,7 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(payData.whatsapp_message?.category, 'fee_receipt');
 
     // Attempt overpayment
-    const overRes = await fetch(`${baseUrl}/api/fees/payments`, {
+    const overRes = await apiFetch('/api/fees/payments', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -113,7 +159,7 @@ describe('SchoolDesk Node.ts API', () => {
   });
 
   it('sends fee reminder and bulk WhatsApp broadcast', async () => {
-    const remindRes = await fetch(`${baseUrl}/api/fees/invoices/${createdInvoiceId}/remind`, {
+    const remindRes = await apiFetch(`/api/fees/invoices/${createdInvoiceId}/remind`, {
       method: 'POST',
     });
     assert.equal(remindRes.status, 201);
@@ -123,7 +169,7 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(remindData.whatsapp_message.category, 'fee_reminder');
     assert.equal(remindData.whatsapp_message.admission_id, createdAdmissionId);
 
-    const bcRes = await fetch(`${baseUrl}/api/whatsapp/broadcast`, {
+    const bcRes = await apiFetch('/api/whatsapp/broadcast', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -148,7 +194,7 @@ describe('SchoolDesk Node.ts API', () => {
       '/api/reports/whatsapp',
     ];
     for (const ep of endpoints) {
-      const res = await fetch(`${baseUrl}${ep}`);
+      const res = await apiFetch(ep);
       assert.equal(res.status, 200, `Expected 200 for ${ep}`);
       const json = (await res.json()) as Record<string, unknown>;
       assert.ok(typeof json === 'object' && json !== null);
@@ -156,7 +202,7 @@ describe('SchoolDesk Node.ts API', () => {
 
     const csvTypes = ['admissions', 'fees', 'payments', 'defaulters', 'whatsapp'];
     for (const type of csvTypes) {
-      const res = await fetch(`${baseUrl}/api/reports/export/${type}`);
+      const res = await apiFetch(`/api/reports/export/${type}`);
       assert.equal(res.status, 200, `Expected 200 for CSV ${type}`);
       const contentType = res.headers.get('content-type') || '';
       assert.ok(contentType.includes('text/csv'));
@@ -167,7 +213,7 @@ describe('SchoolDesk Node.ts API', () => {
 
   it('enforces unique fee structures per class and dropdown-only class values', async () => {
     // Reject non-dropdown class on fee structure
-    const badClassFeeRes = await fetch(`${baseUrl}/api/fees/structures`, {
+    const badClassFeeRes = await apiFetch('/api/fees/structures', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -179,7 +225,7 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(badClassFeeRes.status, 400);
 
     // Reject non-dropdown class on admission
-    const badClassAdmRes = await fetch(`${baseUrl}/api/admissions`, {
+    const badClassAdmRes = await apiFetch('/api/admissions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -192,7 +238,7 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(badClassAdmRes.status, 400);
 
     // Create a valid unique fee structure
-    const createOkRes = await fetch(`${baseUrl}/api/fees/structures`, {
+    const createOkRes = await apiFetch('/api/fees/structures', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -205,7 +251,7 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(createOkRes.status, 201);
 
     // Reject duplicate (case-insensitive / trimmed) fee structure for the same class
-    const dupRes = await fetch(`${baseUrl}/api/fees/structures`, {
+    const dupRes = await apiFetch('/api/fees/structures', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -219,7 +265,7 @@ describe('SchoolDesk Node.ts API', () => {
   });
 
   it('fetches all fees, grade structures, and payments by admission number', async () => {
-    const res = await fetch(`${baseUrl}/api/fees/by-admission/adm-2026-0001`);
+    const res = await apiFetch('/api/fees/by-admission/adm-2026-0001');
     assert.equal(res.status, 200);
     const data = (await res.json()) as {
       admission: { application_no: string; student_name: string; grade: string };
@@ -235,7 +281,7 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(data.totals.net_billed, 26500);
 
     // Suffix match (e.g. '0002' -> 'ADM-2026-0002')
-    const suffixRes = await fetch(`${baseUrl}/api/fees/by-admission/0002`);
+    const suffixRes = await apiFetch('/api/fees/by-admission/0002');
     assert.equal(suffixRes.status, 200);
     const suffixData = (await suffixRes.json()) as {
       admission: { application_no: string };
@@ -243,12 +289,12 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(suffixData.admission.application_no, 'ADM-2026-0002');
 
     // Missing admission number -> 404
-    const missingRes = await fetch(`${baseUrl}/api/fees/by-admission/ADM-9999-9999`);
+    const missingRes = await apiFetch('/api/fees/by-admission/ADM-9999-9999');
     assert.equal(missingRes.status, 404);
   });
 
   it('handles individual student special fees, discounts, and deletion guards', async () => {
-    const createRes = await fetch(`${baseUrl}/api/fees/invoices`, {
+    const createRes = await apiFetch('/api/fees/invoices', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -270,7 +316,7 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(created.whatsapp_message?.status, 'delivered');
 
     // Update special fee discount
-    const patchRes = await fetch(`${baseUrl}/api/fees/invoices/${created.invoice.id}`, {
+    const patchRes = await apiFetch(`/api/fees/invoices/${created.invoice.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ discount_amount: 1000 }),
@@ -283,13 +329,13 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(patched.invoice.balance_amount, 3000);
 
     // Delete unpaid special fee succeeds
-    const delUnpaidRes = await fetch(`${baseUrl}/api/fees/invoices/${created.invoice.id}`, {
+    const delUnpaidRes = await apiFetch(`/api/fees/invoices/${created.invoice.id}`, {
       method: 'DELETE',
     });
     assert.equal(delUnpaidRes.status, 200);
 
     // Attempting to delete a partially paid invoice fails with 400
-    const delPaidRes = await fetch(`${baseUrl}/api/fees/invoices/${createdInvoiceId}`, {
+    const delPaidRes = await apiFetch(`/api/fees/invoices/${createdInvoiceId}`, {
       method: 'DELETE',
     });
     assert.equal(delPaidRes.status, 400);
@@ -297,7 +343,7 @@ describe('SchoolDesk Node.ts API', () => {
 
   it('supports email communication, receipts, reminders, broadcasts, and reports', async () => {
     // Send direct email in mock mode
-    const sendRes = await fetch(`${baseUrl}/api/email/send`, {
+    const sendRes = await apiFetch('/api/email/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -317,7 +363,7 @@ describe('SchoolDesk Node.ts API', () => {
     assert.ok(sentData.message.mailto_link.startsWith('mailto:parent.test@example.com'));
 
     // Reject invalid email
-    const badEmailRes = await fetch(`${baseUrl}/api/email/send`, {
+    const badEmailRes = await apiFetch('/api/email/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -330,11 +376,11 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(badEmailRes.status, 400);
 
     // Send email fee reminder for a seeded student with email
-    const invRes = await fetch(`${baseUrl}/api/fees/invoices?status=overdue`);
+    const invRes = await apiFetch('/api/fees/invoices?status=overdue');
     const invData = (await invRes.json()) as { invoices: Array<{ id: number }> };
     assert.ok(invData.invoices.length >= 1);
-    const remindEmailRes = await fetch(
-      `${baseUrl}/api/fees/invoices/${invData.invoices[0].id}/remind-email`,
+    const remindEmailRes = await apiFetch(
+      `/api/fees/invoices/${invData.invoices[0].id}/remind-email`,
       { method: 'POST' }
     );
     assert.equal(remindEmailRes.status, 201);
@@ -345,7 +391,7 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(remindJson.email_message.status, 'delivered');
 
     // Bulk email broadcast
-    const bcRes = await fetch(`${baseUrl}/api/email/broadcast`, {
+    const bcRes = await apiFetch('/api/email/broadcast', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -360,12 +406,12 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(bcData.failed, 0);
 
     // Email report JSON & CSV
-    const repRes = await fetch(`${baseUrl}/api/reports/email`);
+    const repRes = await apiFetch('/api/reports/email');
     assert.equal(repRes.status, 200);
     const repData = (await repRes.json()) as { records: unknown[] };
     assert.ok(repData.records.length >= 4);
 
-    const csvRes = await fetch(`${baseUrl}/api/reports/export/email`);
+    const csvRes = await apiFetch('/api/reports/export/email');
     assert.equal(csvRes.status, 200);
     assert.ok((csvRes.headers.get('content-type') || '').includes('text/csv'));
     const csv = await csvRes.text();
@@ -374,7 +420,7 @@ describe('SchoolDesk Node.ts API', () => {
 
   it('isolates data per school tenant and includes tenant logo & address in communications', async () => {
     // Check seeded tenants (Greenfield & Butterfly Kids)
-    const tenantsRes = await fetch(`${baseUrl}/api/tenants`);
+    const tenantsRes = await apiFetch('/api/tenants');
     assert.equal(tenantsRes.status, 200);
     const tenantsData = (await tenantsRes.json()) as {
       tenants: Array<{ id: number; slug: string; name: string; logo_url: string; address: string }>;
@@ -382,8 +428,8 @@ describe('SchoolDesk Node.ts API', () => {
     assert.ok(tenantsData.tenants.some((t) => t.slug === 'butterfly-kids'));
     assert.ok(tenantsData.tenants.some((t) => t.slug === 'schooldesk-node-ts'));
 
-    // Create a brand new tenant with custom logo and address
-    const createTenantRes = await fetch(`${baseUrl}/api/tenants`, {
+    // Create a brand new tenant with custom logo and address (super_admin)
+    const createTenantRes = await apiFetch('/api/tenants', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -404,7 +450,7 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(createdTenant.tenant.logo_url, 'https://example.com/sunrise-logo.png');
 
     // Verify new tenant has isolated admissions (0 admissions initially)
-    const admRes = await fetch(`${baseUrl}/api/admissions`, {
+    const admRes = await apiFetch('/api/admissions', {
       headers: { 'X-Tenant-ID': String(createdTenant.tenant.id) },
     });
     assert.equal(admRes.status, 200);
@@ -412,7 +458,7 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(admData.admissions.length, 0);
 
     // Create an admission in the new tenant with WhatsApp + Email welcome
-    const newAdmRes = await fetch(`${baseUrl}/api/admissions`, {
+    const newAdmRes = await apiFetch('/api/admissions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -443,8 +489,8 @@ describe('SchoolDesk Node.ts API', () => {
     assert.ok(newAdmData.whatsapp_message?.message_body.includes('+91 484 222 3344'));
     assert.ok(newAdmData.email_message?.message_body.includes('99 Sunrise Lane, Kochi 682001'));
 
-    // Query butterfly-kids tenant via ?tenant=butterfly-kids
-    const bkRes = await fetch(`${baseUrl}/api/settings?tenant=butterfly-kids`);
+    // Query butterfly-kids tenant via ?tenant=butterfly-kids (allowed for super_admin)
+    const bkRes = await apiFetch('/api/settings?tenant=butterfly-kids');
     assert.equal(bkRes.status, 200);
     const bkData = (await bkRes.json()) as {
       settings: { school_name: string; logo_url: string; school_address: string };
@@ -452,5 +498,149 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(bkData.settings.school_name, 'Butterfly Kids Pre-School');
     assert.ok(bkData.settings.logo_url.startsWith('data:image/svg+xml'));
     assert.ok(bkData.settings.school_address.includes('Chennai'));
+  });
+
+  it('enforces role-based access and restricts tenant creation/switching strictly to super_admin', async () => {
+    const badLogin = await loginAs('admin', 'WrongPass@123');
+    assert.equal(badLogin.status, 401);
+
+    const rolesToTest: Array<[string, string, string]> = [
+      ['admin', 'Admin@123', 'admin'],
+      ['chairman', 'Chairman@123', 'chairman'],
+      ['principal', 'Principal@123', 'principal'],
+      ['teacher', 'Teacher@123', 'teacher'],
+      ['staff', 'Staff@123', 'staff'],
+    ];
+
+    const tokens: Record<string, string> = {};
+    for (const [uname, pw, expectedRole] of rolesToTest) {
+      const res = await loginAs(uname, pw);
+      assert.equal(res.status, 200, `Login should succeed for ${uname}`);
+      assert.equal(res.body.user?.role, expectedRole);
+      assert.ok(res.body.token);
+      tokens[expectedRole] = res.body.token;
+
+      // None of these roles can create or update school tenants
+      const denyCreateTenant = await apiFetch(
+        '/api/tenants',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Unauthorized Academy', slug: `unauth-${expectedRole}` }),
+        },
+        tokens[expectedRole]
+      );
+      assert.equal(denyCreateTenant.status, 403, `${expectedRole} must NOT create tenants`);
+
+      const denyPatchTenant = await apiFetch(
+        '/api/tenants/1',
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Hijacked School' }),
+        },
+        tokens[expectedRole]
+      );
+      assert.equal(denyPatchTenant.status, 403, `${expectedRole} must NOT edit tenants`);
+
+      // Non-super_admin cannot switch to another tenant (e.g., butterfly-kids / tenant 2)
+      const denyCrossTenant = await apiFetch(
+        '/api/admissions',
+        { headers: { 'X-Tenant-ID': '2' } },
+        tokens[expectedRole]
+      );
+      assert.equal(denyCrossTenant.status, 403, `${expectedRole} must NOT switch tenants`);
+    }
+
+    // Teacher permissions: can view admissions & send comms, blocked from fees/financial reports/settings/staff
+    const teacherInv = await apiFetch('/api/fees/invoices', {}, tokens.teacher);
+    assert.equal(teacherInv.status, 403);
+    const teacherFinRep = await apiFetch('/api/reports/fees', {}, tokens.teacher);
+    assert.equal(teacherFinRep.status, 403);
+    const teacherAdmWrite = await apiFetch(
+      '/api/admissions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          student_name: 'Blocked',
+          grade: 'Grade 1',
+          parent_name: 'Parent',
+          parent_phone: '9876543210',
+        }),
+      },
+      tokens.teacher
+    );
+    assert.equal(teacherAdmWrite.status, 403);
+    const teacherWa = await apiFetch('/api/whatsapp/messages', {}, tokens.teacher);
+    assert.equal(teacherWa.status, 200);
+
+    // Chairman & Principal permissions: can view financial reports, blocked from editing settings or users
+    const chairFeesRep = await apiFetch('/api/reports/fees', {}, tokens.chairman);
+    assert.equal(chairFeesRep.status, 200);
+    const principalFeesRep = await apiFetch('/api/reports/defaulters', {}, tokens.principal);
+    assert.equal(principalFeesRep.status, 200);
+    const chairUsersDeny = await apiFetch('/api/users', {}, tokens.chairman);
+    assert.equal(chairUsersDeny.status, 403);
+
+    // Staff permissions: can list invoices, blocked from updating school settings or fee structures
+    const staffInvOk = await apiFetch('/api/fees/invoices', {}, tokens.staff);
+    assert.equal(staffInvOk.status, 200);
+    const staffStructDeny = await apiFetch(
+      '/api/fees/structures',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ grade: 'Grade 3', title: 'Lab Fee', amount: 1200 }),
+      },
+      tokens.staff
+    );
+    assert.equal(staffStructDeny.status, 403);
+
+    // School Admin can create staff in their own school, but cannot create a super_admin
+    const adminCreateSuperDeny = await apiFetch(
+      '/api/users',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'rogue.super',
+          full_name: 'Rogue Super',
+          role: 'super_admin',
+          password: 'Password123',
+        }),
+      },
+      tokens.admin
+    );
+    assert.equal(adminCreateSuperDeny.status, 403);
+
+    const adminCreateTeacher = await apiFetch(
+      '/api/users',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'new.teacher1',
+          full_name: 'Meera Iyer',
+          email: 'meera@school.edu',
+          role: 'teacher',
+          password: 'Password123',
+        }),
+      },
+      tokens.admin
+    );
+    assert.equal(adminCreateTeacher.status, 201);
+
+    const newTeacherLogin = await loginAs('new.teacher1', 'Password123');
+    assert.equal(newTeacherLogin.status, 200);
+    assert.equal(newTeacherLogin.body.user?.role, 'teacher');
+
+    // Butterfly Kids admin is scoped strictly to tenant 2 (Butterfly Kids Pre-School)
+    const bkAdminLogin = await loginAs('bk.admin', 'Admin@123');
+    assert.equal(bkAdminLogin.status, 200);
+    const bkSettingsRes = await apiFetch('/api/settings', {}, bkAdminLogin.body.token);
+    assert.equal(bkSettingsRes.status, 200);
+    const bkSettings = (await bkSettingsRes.json()) as { settings: { school_name: string } };
+    assert.equal(bkSettings.settings.school_name, 'Butterfly Kids Pre-School');
   });
 });

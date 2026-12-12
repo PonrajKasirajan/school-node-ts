@@ -1,4 +1,16 @@
+const ROLE_LABELS = {
+  super_admin: 'Super Admin',
+  admin: 'School Admin',
+  chairman: 'Chairman',
+  principal: 'Principal',
+  teacher: 'Teacher',
+  staff: 'Office Staff',
+};
+
 const state = {
+  user: null,
+  permissions: [],
+  authContext: null,
   tenants: [],
   activeTenantId: null,
   activeTenantSlug: '',
@@ -19,6 +31,7 @@ const state = {
   invoices: [],
   payments: [],
   structures: [],
+  staffUsers: [],
   whatsappMessages: [],
   activeView: 'dashboard',
   activeFeeTab: 'invoices',
@@ -26,6 +39,10 @@ const state = {
   lookupApplicationNo: '',
   lookupResult: null,
 };
+
+function hasPerm(perm) {
+  return Array.isArray(state.permissions) && state.permissions.includes(perm);
+}
 
 const GRADES = [
   'Nursery', 'KG', 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4',
@@ -86,10 +103,13 @@ function toast(msg, type = 'info', actionLink = '', actionLabel = 'Open in Whats
 }
 
 async function api(path, options = {}) {
-  const tenantHeaders = state.activeTenantId
+  const sendTenantHeader =
+    state.activeTenantId && (!state.user || state.user.role === 'super_admin' || Number(state.activeTenantId) === Number(state.user.tenant_id));
+  const tenantHeaders = sendTenantHeader
     ? { 'X-Tenant-ID': String(state.activeTenantId) }
     : {};
   const res = await fetch(path, {
+    credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       ...tenantHeaders,
@@ -98,10 +118,181 @@ async function api(path, options = {}) {
     ...options,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !path.startsWith('/api/auth/')) {
+    state.user = null;
+    state.permissions = [];
+    showLoginScreen();
+  }
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }
   return data;
+}
+
+function showLoginScreen() {
+  const loginEl = document.getElementById('login-screen');
+  const shellEl = document.getElementById('app-shell');
+  if (loginEl) loginEl.style.display = 'grid';
+  if (shellEl) shellEl.style.display = 'none';
+}
+
+function showAppShell() {
+  const loginEl = document.getElementById('login-screen');
+  const shellEl = document.getElementById('app-shell');
+  if (loginEl) loginEl.style.display = 'none';
+  if (shellEl) shellEl.style.display = 'grid';
+}
+
+function applyLoginBrand(tenant) {
+  if (!tenant) return;
+  const nameEl = document.getElementById('login-school-name');
+  const tagEl = document.getElementById('login-school-tagline');
+  const addrEl = document.getElementById('login-school-address');
+  const imgEl = document.getElementById('login-logo-img');
+  const fbEl = document.getElementById('login-logo-fallback');
+  if (nameEl) nameEl.textContent = tenant.name || 'SchoolDesk';
+  if (tagEl) tagEl.textContent = `School Management Portal · AY ${tenant.academic_year || '2026-2027'}`;
+  if (addrEl) addrEl.textContent = tenant.address || '';
+  if (tenant.logo_url && imgEl && fbEl) {
+    imgEl.src = tenant.logo_url;
+    imgEl.style.display = 'block';
+    fbEl.style.display = 'none';
+  } else if (imgEl && fbEl) {
+    imgEl.style.display = 'none';
+    fbEl.style.display = 'grid';
+    fbEl.textContent = (tenant.name || 'SD')
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0].toUpperCase())
+      .join('') || 'SD';
+  }
+}
+
+async function loadAuthContext() {
+  const urlParams = new URLSearchParams(window.location.search);
+  const urlTenant = urlParams.get('tenant');
+  const query = urlTenant ? `?tenant=${encodeURIComponent(urlTenant)}` : '';
+  const ctx = await api(`/api/auth/context${query}`);
+  state.authContext = ctx;
+  applyLoginBrand(ctx.tenant);
+
+  const isBk = ctx.tenant?.slug === 'butterfly-kids';
+  const prefix = isBk ? 'bk.' : '';
+  const demoAccounts = Array.isArray(ctx.demo_accounts)
+    ? ctx.demo_accounts
+    : [
+        { role: 'super_admin', username: 'superadmin', password: 'SuperAdmin@123' },
+        { role: 'admin', username: `${prefix}admin`, password: 'Admin@123' },
+        { role: 'chairman', username: `${prefix}chairman`, password: 'Chairman@123' },
+        { role: 'principal', username: `${prefix}principal`, password: 'Principal@123' },
+        { role: 'teacher', username: `${prefix}teacher`, password: 'Teacher@123' },
+        { role: 'staff', username: `${prefix}staff`, password: 'Staff@123' },
+      ];
+
+  const demoWrap = document.getElementById('demo-role-buttons');
+  if (demoWrap) {
+    demoWrap.innerHTML = demoAccounts
+      .map(
+        (acc) => `
+        <button type="button" class="demo-role-btn" data-demo-user="${esc(acc.username)}" data-demo-pass="${esc(acc.password)}">
+          <span>${esc(ROLE_LABELS[acc.role] || acc.role)}</span>
+          <code>${esc(acc.username)}</code>
+        </button>`
+      )
+      .join('');
+    demoWrap.querySelectorAll('.demo-role-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.getElementById('login-username').value = btn.dataset.demoUser;
+        document.getElementById('login-password').value = btn.dataset.demoPass;
+        document.getElementById('login-form').requestSubmit();
+      });
+    });
+  }
+}
+
+function applyRoleUI() {
+  const user = state.user;
+  if (!user) return;
+  const isSuperAdmin = user.role === 'super_admin';
+
+  const nameEl = document.getElementById('sidebar-user-name');
+  const roleEl = document.getElementById('sidebar-user-role');
+  if (nameEl) nameEl.textContent = user.full_name;
+  if (roleEl) roleEl.textContent = ROLE_LABELS[user.role] || user.role;
+
+  const tenantBox = document.getElementById('tenant-box');
+  if (tenantBox) {
+    tenantBox.style.display = isSuperAdmin ? 'block' : 'none';
+  }
+
+  const toggleEl = (selector, visible) => {
+    document.querySelectorAll(selector).forEach((el) => {
+      el.style.display = visible ? '' : 'none';
+    });
+  };
+
+  toggleEl('.nav-item[data-view="fees"]', hasPerm('fees:read'));
+  toggleEl('.nav-item[data-view="staff"]', hasPerm('users:manage'));
+  toggleEl('.nav-item[data-view="settings"]', hasPerm('settings:manage'));
+
+  toggleEl('#quick-admission-btn, #adm-new-btn', hasPerm('admissions:write'));
+  toggleEl('[data-fee-tab="structures"]', hasPerm('fees:structure'));
+  toggleEl('#new-invoice-btn', hasPerm('fees:collect'));
+  toggleEl('#remind-all-btn, #remind-all-email-btn', hasPerm('comm:send') && hasPerm('fees:read'));
+  toggleEl('[data-rep-tab="fees"], [data-rep-tab="defaulters"]', hasPerm('reports:financial'));
+
+  if (!hasPerm('reports:financial') && (state.activeReportTab === 'fees' || state.activeReportTab === 'defaulters')) {
+    state.activeReportTab = 'summary';
+  }
+  if (!hasPerm('fees:structure') && state.activeFeeTab === 'structures') {
+    state.activeFeeTab = 'invoices';
+  }
+}
+
+async function handleAuthSuccess(authData) {
+  state.user = authData.user;
+  state.permissions = authData.permissions || [];
+  if (authData.user.role !== 'super_admin') {
+    state.activeTenantId = authData.user.tenant_id;
+    state.activeTenantSlug = authData.tenant?.slug || '';
+    localStorage.removeItem(`schooldesk_tenant_${window.location.host}`);
+  } else if (authData.tenant) {
+    state.activeTenantId = authData.tenant.id;
+    state.activeTenantSlug = authData.tenant.slug;
+  }
+
+  showAppShell();
+  applyRoleUI();
+  await loadTenants();
+  await loadSettings();
+
+  const allowedViews = ['dashboard', 'admissions', 'whatsapp', 'email', 'reports'];
+  if (hasPerm('fees:read')) allowedViews.push('fees');
+  if (hasPerm('users:manage')) allowedViews.push('staff');
+  if (hasPerm('settings:manage')) allowedViews.push('settings');
+
+  const targetView = allowedViews.includes(state.activeView) ? state.activeView : 'dashboard';
+  await switchView(targetView);
+}
+
+async function performLogout() {
+  try {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+  } catch {
+    // Ignore logout network error
+  }
+  state.user = null;
+  state.permissions = [];
+  state.activeView = 'dashboard';
+  closeModal();
+  const errEl = document.getElementById('login-error');
+  if (errEl) {
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+  }
+  showLoginScreen();
+  await loadAuthContext();
 }
 
 function readImageAsDataUrl(file) {
@@ -173,6 +364,7 @@ const VIEW_META = {
   whatsapp: ['WhatsApp Hub', 'Send individual messages, broadcasts, and view WhatsApp logs'],
   email: ['Email Hub', 'Send individual emails, broadcasts, and view email communication logs'],
   reports: ['All Reports', 'Admissions, fee collections, pending dues, WhatsApp, and email reports with CSV export'],
+  staff: ['Staff & Roles', 'Manage Admin, Chairman, Principal, Teacher, and Staff logins for your school'],
   settings: ['Settings', 'Configure school details, WhatsApp delivery, and SMTP email settings'],
 };
 
@@ -195,6 +387,7 @@ async function switchView(view) {
   else if (view === 'whatsapp') await loadWhatsAppView();
   else if (view === 'email') await loadEmailView();
   else if (view === 'reports') await loadReportsView();
+  else if (view === 'staff') await loadStaffView();
   else if (view === 'settings') await loadSettingsView();
 }
 
@@ -265,10 +458,11 @@ function applyBrandUI(settings) {
 }
 
 async function loadTenants() {
+  const isSuperAdmin = state.user?.role === 'super_admin';
   const urlParams = new URLSearchParams(window.location.search);
-  const urlTenant = urlParams.get('tenant');
+  const urlTenant = isSuperAdmin ? urlParams.get('tenant') : null;
   const savedKey = `schooldesk_tenant_${window.location.host}`;
-  const savedTenantId = !urlTenant ? localStorage.getItem(savedKey) : null;
+  const savedTenantId = isSuperAdmin && !urlTenant ? localStorage.getItem(savedKey) : null;
 
   const query = urlTenant ? `?tenant=${encodeURIComponent(urlTenant)}` : '';
   const data = await api(`/api/tenants${query}`, {
@@ -280,7 +474,9 @@ async function loadTenants() {
   if (active) {
     state.activeTenantId = active.id;
     state.activeTenantSlug = active.slug;
-    localStorage.setItem(savedKey, String(active.id));
+    if (isSuperAdmin) {
+      localStorage.setItem(savedKey, String(active.id));
+    }
   }
 
   const sel = document.getElementById('tenant-switcher');
@@ -408,9 +604,10 @@ function openNewTenantModal() {
 
 /* ================= DASHBOARD ================= */
 async function loadDashboard() {
+  const canFees = hasPerm('fees:read');
   const [summary, payData, waData] = await Promise.all([
     api('/api/reports/summary'),
-    api('/api/fees/payments'),
+    canFees ? api('/api/fees/payments') : Promise.resolve({ payments: [] }),
     api('/api/whatsapp/messages'),
   ]);
 
@@ -420,16 +617,20 @@ async function loadDashboard() {
       value: summary.admissions.total,
       sub: `${summary.admissions.enrolled} enrolled (${summary.admissions.conversion_rate}% conversion)`,
     },
-    {
-      label: 'Fees Collected',
-      value: fmtMoney(summary.fees.total_collected),
-      sub: `${summary.fees.collection_rate}% of ${fmtMoney(summary.fees.net_billed)} net billed`,
-    },
-    {
-      label: 'Pending Dues',
-      value: fmtMoney(summary.fees.total_pending),
-      sub: `${summary.fees.overdue_count} overdue (${fmtMoney(summary.fees.overdue_amount)})`,
-    },
+    ...(canFees && summary.fees
+      ? [
+          {
+            label: 'Fees Collected',
+            value: fmtMoney(summary.fees.total_collected),
+            sub: `${summary.fees.collection_rate}% of ${fmtMoney(summary.fees.net_billed)} net billed`,
+          },
+          {
+            label: 'Pending Dues',
+            value: fmtMoney(summary.fees.total_pending),
+            sub: `${summary.fees.overdue_count} overdue (${fmtMoney(summary.fees.overdue_amount)})`,
+          },
+        ]
+      : []),
     {
       label: 'WhatsApp Sent',
       value: summary.whatsapp.total,
@@ -441,6 +642,11 @@ async function loadDashboard() {
       sub: `${summary.email.delivered_or_sent} delivered, ${summary.email.failed} failed`,
     },
   ];
+
+  const gradeCard = document.getElementById('dashboard-grade-table')?.closest('.card');
+  const paymentsCard = document.getElementById('dashboard-payments-table')?.closest('.card');
+  if (gradeCard) gradeCard.style.display = canFees ? '' : 'none';
+  if (paymentsCard) paymentsCard.style.display = canFees ? '' : 'none';
 
   document.getElementById('dashboard-kpis').innerHTML = kpis
     .map(
@@ -1969,8 +2175,269 @@ async function loadSettingsView() {
   document.getElementById('set-smtp-pass').value = s.smtp_pass;
 }
 
+/* ================= STAFF & ROLES ================= */
+async function loadStaffView() {
+  if (!hasPerm('users:manage')) return;
+  const data = await api('/api/users');
+  state.staffUsers = data.users || [];
+
+  const tbody = document.querySelector('#staff-table tbody');
+  if (!tbody) return;
+
+  tbody.innerHTML =
+    state.staffUsers
+      .map((u) => {
+        const tenantName = u.role === 'super_admin'
+          ? 'Platform (All Schools)'
+          : u.tenant_name || `School #${u.tenant_id}`;
+        const canEditThis = state.user?.role === 'super_admin' || u.role !== 'super_admin';
+        const isSelf = state.user && Number(u.id) === Number(state.user.id);
+        return `
+        <tr>
+          <td><strong>${esc(u.full_name)}</strong></td>
+          <td><code>${esc(u.username)}</code></td>
+          <td>${esc(u.email || '—')}</td>
+          <td><span class="badge badge-${u.role === 'super_admin' ? 'approved' : u.role === 'admin' ? 'enrolled' : 'applied'}">${esc(ROLE_LABELS[u.role] || u.role)}</span></td>
+          <td>${esc(tenantName)}</td>
+          <td><span class="badge ${u.is_active ? 'badge-paid' : 'badge-overdue'}">${u.is_active ? 'Active' : 'Disabled'}</span></td>
+          <td>
+            <div class="btn-group">
+              ${
+                canEditThis
+                  ? `<button type="button" class="btn btn-sm btn-secondary" onclick="openEditStaffModal(${u.id})">Edit</button>`
+                  : ''
+              }
+              ${
+                canEditThis && !isSelf
+                  ? `<button type="button" class="btn btn-sm btn-danger" onclick="deleteStaffUser(${u.id})">Delete</button>`
+                  : ''
+              }
+            </div>
+          </td>
+        </tr>`;
+      })
+      .join('') || '<tr><td colspan="7" class="muted">No staff accounts found</td></tr>';
+}
+
+function openNewStaffModal() {
+  const isSuperAdmin = state.user?.role === 'super_admin';
+  const roleOptions = [
+    ...(isSuperAdmin ? ['super_admin'] : []),
+    'admin',
+    'chairman',
+    'principal',
+    'teacher',
+    'staff',
+  ]
+    .map((r) => `<option value="${r}">${esc(ROLE_LABELS[r] || r)}</option>`)
+    .join('');
+
+  const tenantRow = isSuperAdmin
+    ? `<div class="form-row">
+        <label>School Tenant</label>
+        <select name="tenant_id" class="input">
+          ${state.tenants
+            .map(
+              (t) =>
+                `<option value="${t.id}" ${t.id === state.activeTenantId ? 'selected' : ''}>${esc(t.name)}</option>`
+            )
+            .join('')}
+        </select>
+      </div>`
+    : '';
+
+  openModal(
+    'Add Staff / Role Account',
+    `<form id="new-staff-form" class="stack-form">
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Full Name *</label>
+          <input type="text" name="full_name" class="input" required placeholder="e.g. Anita Sharma" />
+        </div>
+        <div class="form-row">
+          <label>Role *</label>
+          <select name="role" class="input" required>${roleOptions}</select>
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Username *</label>
+          <input type="text" name="username" class="input" required placeholder="e.g. anita.teacher" />
+        </div>
+        <div class="form-row">
+          <label>Email</label>
+          <input type="email" name="email" class="input" placeholder="anita@school.edu" />
+        </div>
+      </div>
+      ${tenantRow}
+      <div class="form-row">
+        <label>Password * (min 6 characters)</label>
+        <input type="password" name="password" class="input" minlength="6" required />
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Create Account</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById('new-staff-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const role = String(fd.get('role') || 'staff');
+    try {
+      await api('/api/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          full_name: fd.get('full_name'),
+          username: fd.get('username'),
+          email: fd.get('email'),
+          role,
+          password: fd.get('password'),
+          tenant_id: role === 'super_admin' ? null : fd.get('tenant_id') ? Number(fd.get('tenant_id')) : state.activeTenantId,
+        }),
+      });
+      closeModal();
+      toast('Staff account created', 'success');
+      await loadStaffView();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+window.openEditStaffModal = function (userId) {
+  const user = state.staffUsers.find((u) => Number(u.id) === Number(userId));
+  if (!user) return;
+  const isSuperAdmin = state.user?.role === 'super_admin';
+  const roleOptions = [
+    ...(isSuperAdmin ? ['super_admin'] : []),
+    'admin',
+    'chairman',
+    'principal',
+    'teacher',
+    'staff',
+  ]
+    .map((r) => `<option value="${r}" ${r === user.role ? 'selected' : ''}>${esc(ROLE_LABELS[r] || r)}</option>`)
+    .join('');
+
+  openModal(
+    `Edit Staff: ${user.full_name}`,
+    `<form id="edit-staff-form" class="stack-form">
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Full Name *</label>
+          <input type="text" name="full_name" class="input" value="${esc(user.full_name)}" required />
+        </div>
+        <div class="form-row">
+          <label>Role *</label>
+          <select name="role" class="input">${roleOptions}</select>
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Email</label>
+          <input type="email" name="email" class="input" value="${esc(user.email || '')}" />
+        </div>
+        <div class="form-row">
+          <label>Account Status</label>
+          <select name="is_active" class="input">
+            <option value="1" ${user.is_active ? 'selected' : ''}>Active</option>
+            <option value="0" ${!user.is_active ? 'selected' : ''}>Disabled</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <label>Reset Password (leave blank to keep current)</label>
+        <input type="password" name="password" class="input" minlength="6" placeholder="Optional new password" />
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Changes</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById('edit-staff-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const payload = {
+      full_name: fd.get('full_name'),
+      email: fd.get('email'),
+      role: fd.get('role'),
+      is_active: fd.get('is_active') === '1',
+    };
+    const pw = String(fd.get('password') || '');
+    if (pw) payload.password = pw;
+
+    try {
+      await api(`/api/users/${userId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      closeModal();
+      toast('Staff account updated', 'success');
+      await loadStaffView();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+};
+
+window.deleteStaffUser = async function (userId) {
+  if (!confirm('Delete this staff login account?')) return;
+  try {
+    await api(`/api/users/${userId}`, { method: 'DELETE' });
+    toast('Staff account deleted', 'success');
+    await loadStaffView();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+};
+
 /* ================= EVENT WIRING ================= */
 function bindEvents() {
+  const loginForm = document.getElementById('login-form');
+  if (loginForm) {
+    loginForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById('login-error');
+      if (errEl) {
+        errEl.style.display = 'none';
+        errEl.textContent = '';
+      }
+      const username = document.getElementById('login-username').value.trim();
+      const password = document.getElementById('login-password').value;
+      const submitBtn = document.getElementById('login-submit-btn');
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const res = await api('/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ username, password }),
+        });
+        await handleAuthSuccess(res);
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err.message;
+          errEl.style.display = 'block';
+        } else {
+          toast(err.message, 'error');
+        }
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+  }
+
+  const logoutBtn = document.getElementById('logout-btn');
+  if (logoutBtn) {
+    logoutBtn.addEventListener('click', performLogout);
+  }
+
+  const newStaffBtn = document.getElementById('new-staff-btn');
+  if (newStaffBtn) {
+    newStaffBtn.addEventListener('click', openNewStaffModal);
+  }
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
@@ -2445,12 +2912,24 @@ function bindEvents() {
 async function init() {
   populateGradeSelects();
   bindEvents();
-  await loadTenants();
-  await loadSettings();
-  await switchView('dashboard');
+  try {
+    const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.authenticated) {
+        await handleAuthSuccess(data);
+        return;
+      }
+    }
+  } catch {
+    // Fall back to login screen
+  }
+  showLoginScreen();
+  await loadAuthContext();
 }
 
 init().catch((err) => {
   console.error(err);
+  showLoginScreen();
   toast(err.message, 'error');
 });

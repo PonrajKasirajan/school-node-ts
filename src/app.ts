@@ -2,12 +2,21 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
-import { resolveTenant } from './db.ts';
+import { getTenantById, getTenantBySlug, resolveTenant } from './db.ts';
 import { Router, readJsonBody, sendJson, serveStatic } from './http.ts';
 import { registerApiRoutes } from './routes/api.ts';
+import { extractSessionToken, getSessionUser } from './services/auth.ts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = join(__dirname, '..', 'public');
+
+const PUBLIC_API_ROUTES = new Set([
+  'GET /api/health',
+  'GET /api/auth/context',
+  'GET /api/auth/me',
+  'POST /api/auth/login',
+  'POST /api/auth/logout',
+]);
 
 export function createApp(db: DatabaseSync): {
   server: Server;
@@ -29,16 +38,52 @@ export function createApp(db: DatabaseSync): {
           return;
         }
 
-        const tenant = resolveTenant(db, {
-          tenantIdHeader: req.headers['x-tenant-id']
-            ? String(req.headers['x-tenant-id'])
-            : undefined,
-          tenantSlugHeader: req.headers['x-tenant-slug']
-            ? String(req.headers['x-tenant-slug'])
-            : undefined,
-          queryTenant: url.searchParams.get('tenant') || undefined,
+        const sessionToken = extractSessionToken(
+          req.headers.cookie,
+          req.headers.authorization
+        );
+        const user = getSessionUser(db, sessionToken);
+        const routeKey = `${method.toUpperCase()} ${url.pathname}`;
+
+        if (!PUBLIC_API_ROUTES.has(routeKey) && !user) {
+          sendJson(res, 401, { error: 'Authentication required. Please sign in.' });
+          return;
+        }
+
+        const tenantIdHeader = req.headers['x-tenant-id']
+          ? String(req.headers['x-tenant-id'])
+          : undefined;
+        const tenantSlugHeader = req.headers['x-tenant-slug']
+          ? String(req.headers['x-tenant-slug'])
+          : undefined;
+        const queryTenant = url.searchParams.get('tenant') || undefined;
+
+        let tenant = resolveTenant(db, {
+          tenantIdHeader,
+          tenantSlugHeader,
+          queryTenant,
           hostHeader: host,
         });
+
+        // Non-super-admin users are strictly locked to their assigned tenant
+        if (user && user.role !== 'super_admin' && user.tenant_id) {
+          if (tenantIdHeader && Number(tenantIdHeader) !== user.tenant_id) {
+            sendJson(res, 403, {
+              error: 'Forbidden: Only Super Admin can switch or access other school tenants',
+            });
+            return;
+          }
+          if (queryTenant || tenantSlugHeader) {
+            const requested = getTenantBySlug(db, (queryTenant || tenantSlugHeader)!);
+            if (requested && requested.id !== user.tenant_id) {
+              sendJson(res, 403, {
+                error: 'Forbidden: Only Super Admin can switch or access other school tenants',
+              });
+              return;
+            }
+          }
+          tenant = getTenantById(db, user.tenant_id) ?? tenant;
+        }
 
         const needsBody = method === 'POST' || method === 'PUT' || method === 'PATCH';
         const body = needsBody ? await readJsonBody(req) : {};
@@ -50,6 +95,8 @@ export function createApp(db: DatabaseSync): {
           params: matched.params,
           body,
           tenant,
+          user,
+          sessionToken,
         });
         return;
       }
@@ -67,21 +114,27 @@ export function createApp(db: DatabaseSync): {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Internal server error';
       const status =
-        message.includes('not found')
-          ? 404
-          : message.includes('already exists')
-            ? 409
-            : message.includes('Invalid') ||
-                message.includes('required') ||
-                message.includes('exceeds') ||
-                message.includes('must be') ||
-                message.includes('already') ||
-                message.includes('empty') ||
-                message.includes('Unsupported') ||
-                message.includes('cannot') ||
-                message.includes('Cannot')
-              ? 400
-              : 500;
+        message.startsWith('Forbidden')
+          ? 403
+          : message.includes('Invalid username') ||
+              message.includes('deactivated') ||
+              message.includes('Authentication required')
+            ? 401
+            : message.includes('not found')
+              ? 404
+              : message.includes('already exists')
+                ? 409
+                : message.includes('Invalid') ||
+                    message.includes('required') ||
+                    message.includes('exceeds') ||
+                    message.includes('must be') ||
+                    message.includes('already') ||
+                    message.includes('empty') ||
+                    message.includes('Unsupported') ||
+                    message.includes('cannot') ||
+                    message.includes('Cannot')
+                  ? 400
+                  : 500;
       sendJson(res, status, { error: message });
     }
   };

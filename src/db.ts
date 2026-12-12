@@ -1,7 +1,24 @@
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SchoolSettings, Tenant } from './types.ts';
+
+export function hashPassword(password: string): string {
+  const salt = randomBytes(16).toString('hex');
+  const derived = scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  const derived = scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return timingSafeEqual(derived, expected);
+}
 
 function makeSvgLogoDataUri(bg: string, label: string, accent: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="${bg}"/><circle cx="32" cy="24" r="10" fill="${accent}" opacity="0.25"/><text x="32" y="40" text-anchor="middle" font-family="Arial,sans-serif" font-size="22" font-weight="700" fill="#ffffff">${label}</text></svg>`;
@@ -196,6 +213,25 @@ function initSchema(db: DatabaseSync): void {
       sent_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+      username TEXT UNIQUE NOT NULL,
+      full_name TEXT NOT NULL,
+      email TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      token TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_admissions_tenant_status ON admissions(tenant_id, status);
     CREATE INDEX IF NOT EXISTS idx_admissions_tenant_grade ON admissions(tenant_id, grade);
     CREATE INDEX IF NOT EXISTS idx_invoices_tenant_admission ON fee_invoices(tenant_id, admission_id);
@@ -203,6 +239,8 @@ function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_payments_tenant_paid_at ON fee_payments(tenant_id, paid_at);
     CREATE INDEX IF NOT EXISTS idx_whatsapp_tenant_sent_at ON whatsapp_messages(tenant_id, sent_at);
     CREATE INDEX IF NOT EXISTS idx_email_tenant_sent_at ON email_messages(tenant_id, sent_at);
+    CREATE INDEX IF NOT EXISTS idx_users_tenant_role ON users(tenant_id, role);
+    CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
   `);
 }
 
@@ -479,6 +517,61 @@ function seedDefaults(db: DatabaseSync): void {
       .get(butterfly.id) as { cnt: number };
     if (bkFs.cnt === 0) {
       seedButterflyKidsData(db, butterfly);
+    }
+  }
+
+  seedDefaultUsers(db, greenfield, butterfly ?? null);
+}
+
+function seedDefaultUsers(
+  db: DatabaseSync,
+  greenfield: Tenant,
+  butterfly: Tenant | null
+): void {
+  const userCount = db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as { cnt: number };
+  if (userCount.cnt > 0) return;
+
+  const now = new Date().toISOString();
+  const insertUser = db.prepare(`
+    INSERT OR IGNORE INTO users (
+      tenant_id, username, full_name, email, role, password_hash, is_active, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+  `);
+
+  // Global Super Admin (only role allowed to create/manage school tenants)
+  insertUser.run(
+    null,
+    'superadmin',
+    'Platform Super Admin',
+    'superadmin@schooldesk.local',
+    'super_admin',
+    hashPassword('SuperAdmin@123'),
+    now
+  );
+
+  // Greenfield Public School role accounts
+  const gfUsers: Array<[string, string, string, string, string]> = [
+    ['admin', 'Greenfield Admin', 'admin@greenfieldschool.edu', 'admin', 'Admin@123'],
+    ['chairman', 'Dr. R. Subramanian', 'chairman@greenfieldschool.edu', 'chairman', 'Chairman@123'],
+    ['principal', 'Mrs. Kavitha Rao', 'principal@greenfieldschool.edu', 'principal', 'Principal@123'],
+    ['teacher', 'Ms. Priya Menon', 'teacher@greenfieldschool.edu', 'teacher', 'Teacher@123'],
+    ['staff', 'Mr. Arun Kumar', 'staff@greenfieldschool.edu', 'staff', 'Staff@123'],
+  ];
+  for (const [uname, fname, email, role, pwd] of gfUsers) {
+    insertUser.run(greenfield.id, uname, fname, email, role, hashPassword(pwd), now);
+  }
+
+  // Butterfly Kids Pre-School role accounts
+  if (butterfly) {
+    const bkUsers: Array<[string, string, string, string, string]> = [
+      ['bk.admin', 'Butterfly Kids Admin', 'admin@butterflykids.edu.in', 'admin', 'Admin@123'],
+      ['bk.chairman', 'Mr. Vikram Nair', 'chairman@butterflykids.edu.in', 'chairman', 'Chairman@123'],
+      ['bk.principal', 'Mrs. Sneha Iyer', 'principal@butterflykids.edu.in', 'principal', 'Principal@123'],
+      ['bk.teacher', 'Ms. Divya S', 'teacher@butterflykids.edu.in', 'teacher', 'Teacher@123'],
+      ['bk.staff', 'Mr. Karthik R', 'staff@butterflykids.edu.in', 'staff', 'Staff@123'],
+    ];
+    for (const [uname, fname, email, role, pwd] of bkUsers) {
+      insertUser.run(butterfly.id, uname, fname, email, role, hashPassword(pwd), now);
     }
   }
 }

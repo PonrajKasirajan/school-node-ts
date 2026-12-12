@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { getSettings, maskSettings, updateSettings } from '../db.ts';
+import { getSettings, getTenantById, maskSettings, updateSettings } from '../db.ts';
 import { Router, sendCsv, sendJson } from '../http.ts';
 import {
   createAdmission,
@@ -8,6 +8,17 @@ import {
   listAdmissions,
   updateAdmission,
 } from '../services/admissions.ts';
+import {
+  SESSION_COOKIE_NAME,
+  authenticateUser,
+  createUser,
+  deleteUser,
+  getPermissionsForRole,
+  listUsers,
+  requirePermission,
+  revokeSession,
+  updateUser,
+} from '../services/auth.ts';
 import {
   listEmailMessages,
   sendBulkEmail,
@@ -50,12 +61,15 @@ import {
 import type {
   CreateAdmissionInput,
   CreateTenantInput,
+  CreateUserInput,
   FeeFrequency,
   PaymentMethod,
   ReportFilter,
   SchoolSettings,
+  StaffRole,
   UpdateAdmissionInput,
   UpdateTenantInput,
+  UpdateUserInput,
   WhatsAppCategory,
 } from '../types.ts';
 
@@ -85,37 +99,155 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     });
   });
 
-  // Tenants
-  router.add('GET', '/api/tenants', ({ res, tenant }) => {
-    sendJson(res, 200, { tenants: listTenants(db), active_tenant: tenant });
+  // Public branding for Login Screen
+  router.add('GET', '/api/auth/context', ({ res, tenant }) => {
+    sendJson(res, 200, {
+      tenant: {
+        id: tenant.id,
+        slug: tenant.slug,
+        name: tenant.name,
+        tagline: tenant.tagline,
+        academic_year: tenant.academic_year,
+        logo_url: tenant.logo_url,
+        address: tenant.address,
+        phone: tenant.phone,
+        email: tenant.email,
+        website: tenant.website,
+        primary_color: tenant.primary_color,
+      },
+    });
   });
 
-  router.add('POST', '/api/tenants', ({ res, body }) => {
+  router.add('POST', '/api/auth/login', ({ res, body }) => {
+    const { token, user } = authenticateUser(
+      db,
+      String(body.username ?? ''),
+      String(body.password ?? '')
+    );
+    const activeTenant = user.tenant_id ? getTenantById(db, user.tenant_id) : null;
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${7 * 86400}`
+    );
+    sendJson(res, 200, {
+      token,
+      user,
+      permissions: getPermissionsForRole(user.role),
+      tenant: activeTenant,
+    });
+  });
+
+  router.add('POST', '/api/auth/logout', ({ res, sessionToken }) => {
+    revokeSession(db, sessionToken);
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`
+    );
+    sendJson(res, 200, { ok: true });
+  });
+
+  router.add('GET', '/api/auth/me', ({ res, user, tenant }) => {
+    if (!user) {
+      sendJson(res, 200, { authenticated: false, user: null, permissions: [] });
+      return;
+    }
+    const effectiveTenant = user.tenant_id ? getTenantById(db, user.tenant_id) ?? tenant : tenant;
+    sendJson(res, 200, {
+      authenticated: true,
+      user,
+      permissions: getPermissionsForRole(user.role),
+      tenant: effectiveTenant,
+    });
+  });
+
+  // Tenants (ONLY Super Admin can create/edit/switch across all tenants)
+  router.add('GET', '/api/tenants', ({ res, tenant, user }) => {
+    if (user!.role === 'super_admin') {
+      sendJson(res, 200, { tenants: listTenants(db), active_tenant: tenant });
+      return;
+    }
+    sendJson(res, 200, { tenants: [tenant], active_tenant: tenant });
+  });
+
+  router.add('POST', '/api/tenants', ({ res, user, body }) => {
+    if (user!.role !== 'super_admin') {
+      throw new Error('Forbidden: Only Super Admin can create new school tenants');
+    }
     const created = createTenant(db, body as unknown as CreateTenantInput);
     sendJson(res, 201, { tenant: created });
   });
 
-  router.add('PATCH', '/api/tenants/:id', ({ res, params, body }) => {
+  router.add('PATCH', '/api/tenants/:id', ({ res, user, params, body }) => {
+    if (user!.role !== 'super_admin') {
+      throw new Error('Forbidden: Only Super Admin can modify school tenants');
+    }
     const id = parseId(params.id);
     const updated = updateTenant(db, id, body as unknown as UpdateTenantInput);
     sendJson(res, 200, { tenant: updated });
   });
 
-  // Settings (scoped to active tenant)
-  router.add('GET', '/api/settings', ({ res, tenant }) => {
-    sendJson(res, 200, {
-      tenant,
-      settings: maskSettings(getSettings(db, tenant.id)),
-    });
+  // Staff & User Management (Super Admin & School Admin)
+  router.add('GET', '/api/users', ({ res, user, tenant }) => {
+    const users = listUsers(db, user!, tenant.id);
+    sendJson(res, 200, { users });
   });
 
-  router.add('PUT', '/api/settings', ({ res, tenant, body }) => {
+  router.add('POST', '/api/users', ({ res, user, tenant, body }) => {
+    const created = createUser(db, user!, tenant.id, {
+      tenant_id: body.tenant_id ? Number(body.tenant_id) : undefined,
+      username: String(body.username ?? ''),
+      full_name: String(body.full_name ?? ''),
+      email: body.email ? String(body.email) : '',
+      role: String(body.role ?? 'staff') as StaffRole,
+      password: String(body.password ?? ''),
+    });
+    sendJson(res, 201, { user: created });
+  });
+
+  router.add('PATCH', '/api/users/:id', ({ res, user, params, body }) => {
+    const id = parseId(params.id);
+    const updated = updateUser(db, user!, id, {
+      full_name: body.full_name !== undefined ? String(body.full_name) : undefined,
+      email: body.email !== undefined ? String(body.email) : undefined,
+      role: body.role !== undefined ? (String(body.role) as StaffRole) : undefined,
+      password: body.password !== undefined ? String(body.password) : undefined,
+      is_active: body.is_active !== undefined ? Boolean(body.is_active) : undefined,
+    });
+    sendJson(res, 200, { user: updated });
+  });
+
+  router.add('DELETE', '/api/users/:id', ({ res, user, params }) => {
+    const id = parseId(params.id);
+    const deleted = deleteUser(db, user!, id);
+    if (!deleted) {
+      sendJson(res, 404, { error: 'User not found' });
+      return;
+    }
+    sendJson(res, 200, { deleted: true });
+  });
+
+  // Settings (scoped to active tenant)
+  router.add('GET', '/api/settings', ({ res, tenant, user }) => {
+    const settings = maskSettings(getSettings(db, tenant.id));
+    if (user!.role !== 'super_admin' && user!.role !== 'admin') {
+      // Mask sensitive integration secrets for non-admin staff
+      settings.whatsapp_access_token = '';
+      settings.whatsapp_phone_number_id = '';
+      settings.smtp_pass = '';
+      settings.smtp_user = '';
+    }
+    sendJson(res, 200, { tenant, settings });
+  });
+
+  router.add('PUT', '/api/settings', ({ res, tenant, user, body }) => {
+    requirePermission(user!, 'settings:manage');
     const updated = updateSettings(db, tenant.id, body as Partial<SchoolSettings>);
     sendJson(res, 200, { settings: maskSettings(updated) });
   });
 
   // Admissions
-  router.add('GET', '/api/admissions', ({ res, tenant, url }) => {
+  router.add('GET', '/api/admissions', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'admissions:read');
     const items = listAdmissions(db, tenant.id, {
       status: url.searchParams.get('status') || undefined,
       grade: url.searchParams.get('grade') || undefined,
@@ -124,7 +256,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, { admissions: items });
   });
 
-  router.add('GET', '/api/admissions/:id', ({ res, tenant, params }) => {
+  router.add('GET', '/api/admissions/:id', ({ res, tenant, user, params }) => {
+    requirePermission(user!, 'admissions:read');
     const id = parseId(params.id);
     const admission = getAdmissionById(db, tenant.id, id);
     if (!admission) {
@@ -138,7 +271,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, { admission, invoices, payments, messages, emails });
   });
 
-  router.add('POST', '/api/admissions', async ({ res, tenant, body }) => {
+  router.add('POST', '/api/admissions', async ({ res, tenant, user, body }) => {
+    requirePermission(user!, 'admissions:write');
     const result = await createAdmission(
       db,
       tenant.id,
@@ -147,7 +281,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 201, result);
   });
 
-  router.add('PATCH', '/api/admissions/:id', async ({ res, tenant, params, body }) => {
+  router.add('PATCH', '/api/admissions/:id', async ({ res, tenant, user, params, body }) => {
+    requirePermission(user!, 'admissions:write');
     const id = parseId(params.id);
     const result = await updateAdmission(
       db,
@@ -158,7 +293,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, result);
   });
 
-  router.add('DELETE', '/api/admissions/:id', ({ res, tenant, params }) => {
+  router.add('DELETE', '/api/admissions/:id', ({ res, tenant, user, params }) => {
+    requirePermission(user!, 'admissions:write');
     const id = parseId(params.id);
     const deleted = deleteAdmission(db, tenant.id, id);
     if (!deleted) {
@@ -169,12 +305,14 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
   });
 
   // Fee Structures
-  router.add('GET', '/api/fees/structures', ({ res, tenant, url }) => {
+  router.add('GET', '/api/fees/structures', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'fees:read');
     const grade = url.searchParams.get('grade') || undefined;
     sendJson(res, 200, { structures: listFeeStructures(db, tenant.id, grade) });
   });
 
-  router.add('POST', '/api/fees/structures', ({ res, tenant, body }) => {
+  router.add('POST', '/api/fees/structures', ({ res, tenant, user, body }) => {
+    requirePermission(user!, 'fees:structure');
     const structure = createFeeStructure(db, tenant.id, {
       grade: String(body.grade ?? ''),
       title: String(body.title ?? ''),
@@ -185,7 +323,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 201, { structure });
   });
 
-  router.add('DELETE', '/api/fees/structures/:id', ({ res, tenant, params }) => {
+  router.add('DELETE', '/api/fees/structures/:id', ({ res, tenant, user, params }) => {
+    requirePermission(user!, 'fees:structure');
     const id = parseId(params.id);
     const deleted = deleteFeeStructure(db, tenant.id, id);
     if (!deleted) {
@@ -196,7 +335,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
   });
 
   // Fee Invoices & Payments
-  router.add('GET', '/api/fees/invoices', ({ res, tenant, url }) => {
+  router.add('GET', '/api/fees/invoices', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'fees:read');
     const admParam = url.searchParams.get('admission_id');
     const invoices = listInvoices(db, tenant.id, {
       admission_id: admParam ? parseId(admParam) : undefined,
@@ -207,7 +347,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, { invoices });
   });
 
-  router.add('POST', '/api/fees/invoices', async ({ res, tenant, body }) => {
+  router.add('POST', '/api/fees/invoices', async ({ res, tenant, user, body }) => {
+    requirePermission(user!, 'fees:collect');
     const invoice = createInvoice(db, tenant.id, {
       admission_id: Number(body.admission_id),
       title: String(body.title ?? ''),
@@ -230,7 +371,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     });
   });
 
-  router.add('PATCH', '/api/fees/invoices/:id', ({ res, tenant, params, body }) => {
+  router.add('PATCH', '/api/fees/invoices/:id', ({ res, tenant, user, params, body }) => {
+    requirePermission(user!, 'fees:collect');
     const id = parseId(params.id);
     const invoice = updateInvoice(db, tenant.id, id, {
       title: body.title !== undefined ? String(body.title) : undefined,
@@ -242,7 +384,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, { invoice });
   });
 
-  router.add('DELETE', '/api/fees/invoices/:id', ({ res, tenant, params }) => {
+  router.add('DELETE', '/api/fees/invoices/:id', ({ res, tenant, user, params }) => {
+    requirePermission(user!, 'fees:collect');
     const id = parseId(params.id);
     const deleted = deleteInvoice(db, tenant.id, id);
     if (!deleted) {
@@ -252,19 +395,22 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, { deleted: true });
   });
 
-  router.add('POST', '/api/fees/invoices/generate/:admissionId', ({ res, tenant, params, body }) => {
+  router.add('POST', '/api/fees/invoices/generate/:admissionId', ({ res, tenant, user, params, body }) => {
+    requirePermission(user!, 'fees:collect');
     const admissionId = parseId(params.admissionId);
     const dueDate = body.due_date ? String(body.due_date) : undefined;
     const invoices = generateGradeInvoicesForAdmission(db, tenant.id, admissionId, dueDate);
     sendJson(res, 201, { invoices, count: invoices.length });
   });
 
-  router.add('GET', '/api/fees/by-admission/:applicationNo', ({ res, tenant, params }) => {
+  router.add('GET', '/api/fees/by-admission/:applicationNo', ({ res, tenant, user, params }) => {
+    requirePermission(user!, 'fees:read');
     const result = getStudentFeesByApplicationNo(db, tenant.id, params.applicationNo);
     sendJson(res, 200, result);
   });
 
-  router.add('GET', '/api/fees/payments', ({ res, tenant, url }) => {
+  router.add('GET', '/api/fees/payments', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'fees:read');
     const admParam = url.searchParams.get('admission_id');
     const payments = listPayments(db, tenant.id, {
       admission_id: admParam ? parseId(admParam) : undefined,
@@ -276,7 +422,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, { payments });
   });
 
-  router.add('POST', '/api/fees/payments', async ({ res, tenant, body }) => {
+  router.add('POST', '/api/fees/payments', async ({ res, tenant, user, body }) => {
+    requirePermission(user!, 'fees:collect');
     const result = await recordPayment(db, tenant.id, {
       invoice_id: Number(body.invoice_id),
       amount: Number(body.amount),
@@ -289,30 +436,35 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 201, result);
   });
 
-  router.add('POST', '/api/fees/invoices/:id/remind', async ({ res, tenant, params }) => {
+  router.add('POST', '/api/fees/invoices/:id/remind', async ({ res, tenant, user, params }) => {
+    requirePermission(user!, 'comm:send');
     const id = parseId(params.id);
     const message = await sendFeeReminderWhatsApp(db, tenant.id, id);
     sendJson(res, 201, { whatsapp_message: message });
   });
 
-  router.add('POST', '/api/fees/remind-all', async ({ res, tenant }) => {
+  router.add('POST', '/api/fees/remind-all', async ({ res, tenant, user }) => {
+    requirePermission(user!, 'comm:send');
     const result = await sendAllDueRemindersWhatsApp(db, tenant.id);
     sendJson(res, 200, result);
   });
 
-  router.add('POST', '/api/fees/invoices/:id/remind-email', async ({ res, tenant, params }) => {
+  router.add('POST', '/api/fees/invoices/:id/remind-email', async ({ res, tenant, user, params }) => {
+    requirePermission(user!, 'comm:send');
     const id = parseId(params.id);
     const message = await sendFeeReminderEmail(db, tenant.id, id);
     sendJson(res, 201, { email_message: message });
   });
 
-  router.add('POST', '/api/fees/remind-all-email', async ({ res, tenant }) => {
+  router.add('POST', '/api/fees/remind-all-email', async ({ res, tenant, user }) => {
+    requirePermission(user!, 'comm:send');
     const result = await sendAllDueRemindersEmail(db, tenant.id);
     sendJson(res, 200, result);
   });
 
   // WhatsApp Communication
-  router.add('GET', '/api/whatsapp/messages', ({ res, tenant, url }) => {
+  router.add('GET', '/api/whatsapp/messages', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'comm:read');
     const admParam = url.searchParams.get('admission_id');
     const messages = listWhatsAppMessages(db, tenant.id, {
       category: url.searchParams.get('category') || undefined,
@@ -323,7 +475,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, { messages });
   });
 
-  router.add('POST', '/api/whatsapp/send', async ({ res, tenant, body }) => {
+  router.add('POST', '/api/whatsapp/send', async ({ res, tenant, user, body }) => {
+    requirePermission(user!, 'comm:send');
     const msg = await sendWhatsAppMessage(db, tenant.id, {
       admission_id: body.admission_id ? Number(body.admission_id) : null,
       recipient_name: String(body.recipient_name ?? 'Parent'),
@@ -335,7 +488,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 201, { message: msg });
   });
 
-  router.add('POST', '/api/whatsapp/broadcast', async ({ res, tenant, body }) => {
+  router.add('POST', '/api/whatsapp/broadcast', async ({ res, tenant, user, body }) => {
+    requirePermission(user!, 'comm:send');
     const result = await sendBulkWhatsApp(db, tenant.id, {
       target:
         (body.target as 'all_enrolled' | 'all_admissions' | 'grade' | 'fee_defaulters') ||
@@ -349,7 +503,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
   });
 
   // Email Communication
-  router.add('GET', '/api/email/messages', ({ res, tenant, url }) => {
+  router.add('GET', '/api/email/messages', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'comm:read');
     const admParam = url.searchParams.get('admission_id');
     const messages = listEmailMessages(db, tenant.id, {
       category: url.searchParams.get('category') || undefined,
@@ -360,7 +515,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, { messages });
   });
 
-  router.add('POST', '/api/email/send', async ({ res, tenant, body }) => {
+  router.add('POST', '/api/email/send', async ({ res, tenant, user, body }) => {
+    requirePermission(user!, 'comm:send');
     const msg = await sendEmailMessage(db, tenant.id, {
       admission_id: body.admission_id ? Number(body.admission_id) : null,
       recipient_name: String(body.recipient_name ?? 'Parent'),
@@ -372,7 +528,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 201, { message: msg });
   });
 
-  router.add('POST', '/api/email/broadcast', async ({ res, tenant, body }) => {
+  router.add('POST', '/api/email/broadcast', async ({ res, tenant, user, body }) => {
+    requirePermission(user!, 'comm:send');
     const result = await sendBulkEmail(db, tenant.id, {
       target:
         (body.target as 'all_enrolled' | 'all_admissions' | 'grade' | 'fee_defaulters') ||
@@ -386,35 +543,47 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
   });
 
   // Reports
-  router.add('GET', '/api/reports/summary', ({ res, tenant, url }) => {
+  router.add('GET', '/api/reports/summary', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'reports:read');
     sendJson(res, 200, getExecutiveSummary(db, tenant.id, parseReportFilter(url)));
   });
 
-  router.add('GET', '/api/reports/admissions', ({ res, tenant, url }) => {
+  router.add('GET', '/api/reports/admissions', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'reports:read');
     sendJson(res, 200, getAdmissionsReport(db, tenant.id, parseReportFilter(url)));
   });
 
-  router.add('GET', '/api/reports/fees', ({ res, tenant, url }) => {
+  router.add('GET', '/api/reports/fees', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'reports:financial');
     sendJson(res, 200, getFeesReport(db, tenant.id, parseReportFilter(url)));
   });
 
-  router.add('GET', '/api/reports/defaulters', ({ res, tenant, url }) => {
+  router.add('GET', '/api/reports/defaulters', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'reports:financial');
     sendJson(res, 200, getDefaultersReport(db, tenant.id, parseReportFilter(url)));
   });
 
-  router.add('GET', '/api/reports/whatsapp', ({ res, tenant, url }) => {
+  router.add('GET', '/api/reports/whatsapp', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'reports:read');
     sendJson(res, 200, getWhatsAppReport(db, tenant.id, parseReportFilter(url)));
   });
 
-  router.add('GET', '/api/reports/email', ({ res, tenant, url }) => {
+  router.add('GET', '/api/reports/email', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'reports:read');
     sendJson(res, 200, getEmailReport(db, tenant.id, parseReportFilter(url)));
   });
 
-  router.add('GET', '/api/reports/export/:type', ({ res, tenant, params, url }) => {
+  router.add('GET', '/api/reports/export/:type', ({ res, tenant, user, params, url }) => {
+    const type = params.type;
+    if (type === 'fees' || type === 'invoices' || type === 'payments' || type === 'defaulters') {
+      requirePermission(user!, 'reports:financial');
+    } else {
+      requirePermission(user!, 'reports:read');
+    }
     const { filename, csv } = exportReportCsv(
       db,
       tenant.id,
-      params.type,
+      type,
       parseReportFilter(url)
     );
     sendCsv(res, filename, csv);
