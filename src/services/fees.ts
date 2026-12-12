@@ -13,22 +13,25 @@ import {
   type WhatsAppMessage,
 } from '../types.ts';
 import { isValidEmail, sendEmailMessage } from './email.ts';
-import { sendWhatsAppMessage } from './whatsapp.ts';
+import { formatSchoolSignature, sendWhatsAppMessage } from './whatsapp.ts';
 
 function nextCode(
   db: DatabaseSync,
+  tenantId: number,
   table: 'fee_invoices' | 'fee_payments',
   col: 'invoice_no' | 'receipt_no',
   prefix: string
 ): string {
   const year = new Date().getFullYear();
-  const row = db.prepare(`SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM ${table}`).get() as {
-    next_id: number;
-  };
+  const row = db
+    .prepare(`SELECT COUNT(*) + 1 AS next_id FROM ${table} WHERE tenant_id = ?`)
+    .get(tenantId) as { next_id: number };
   let seq = row.next_id;
   while (true) {
     const candidate = `${prefix}-${year}-${String(seq).padStart(4, '0')}`;
-    const exists = db.prepare(`SELECT 1 FROM ${table} WHERE ${col} = ?`).get(candidate);
+    const exists = db
+      .prepare(`SELECT 1 FROM ${table} WHERE tenant_id = ? AND ${col} = ?`)
+      .get(tenantId, candidate);
     if (!exists) return candidate;
     seq++;
   }
@@ -48,19 +51,24 @@ export function computeInvoiceStatus(
   return 'unpaid';
 }
 
-export function listFeeStructures(db: DatabaseSync, grade?: string): FeeStructure[] {
+export function listFeeStructures(
+  db: DatabaseSync,
+  tenantId: number,
+  grade?: string
+): FeeStructure[] {
   if (grade) {
     return db
-      .prepare('SELECT * FROM fee_structures WHERE grade = ? ORDER BY id ASC')
-      .all(grade) as unknown as FeeStructure[];
+      .prepare('SELECT * FROM fee_structures WHERE tenant_id = ? AND grade = ? ORDER BY id ASC')
+      .all(tenantId, grade) as unknown as FeeStructure[];
   }
   return db
-    .prepare('SELECT * FROM fee_structures ORDER BY grade ASC, id ASC')
-    .all() as unknown as FeeStructure[];
+    .prepare('SELECT * FROM fee_structures WHERE tenant_id = ? ORDER BY grade ASC, id ASC')
+    .all(tenantId) as unknown as FeeStructure[];
 }
 
 export function createFeeStructure(
   db: DatabaseSync,
+  tenantId: number,
   input: {
     grade: string;
     title: string;
@@ -84,18 +92,19 @@ export function createFeeStructure(
 
   const existing = db
     .prepare(
-      'SELECT id FROM fee_structures WHERE lower(trim(grade)) = lower(?) AND lower(trim(title)) = lower(?)'
+      'SELECT id FROM fee_structures WHERE tenant_id = ? AND lower(trim(grade)) = lower(?) AND lower(trim(title)) = lower(?)'
     )
-    .get(grade, title) as { id: number } | undefined;
+    .get(tenantId, grade, title) as { id: number } | undefined;
   if (existing) {
     throw new Error(`Fee structure "${title}" already exists for ${grade}`);
   }
 
   const info = db
     .prepare(
-      'INSERT INTO fee_structures (grade, title, amount, frequency, is_mandatory) VALUES (?, ?, ?, ?, ?)'
+      'INSERT INTO fee_structures (tenant_id, grade, title, amount, frequency, is_mandatory) VALUES (?, ?, ?, ?, ?, ?)'
     )
     .run(
+      tenantId,
       grade,
       title,
       amount,
@@ -104,21 +113,24 @@ export function createFeeStructure(
     );
 
   return db
-    .prepare('SELECT * FROM fee_structures WHERE id = ?')
-    .get(Number(info.lastInsertRowid)) as unknown as FeeStructure;
+    .prepare('SELECT * FROM fee_structures WHERE id = ? AND tenant_id = ?')
+    .get(Number(info.lastInsertRowid), tenantId) as unknown as FeeStructure;
 }
 
-export function deleteFeeStructure(db: DatabaseSync, id: number): boolean {
-  const info = db.prepare('DELETE FROM fee_structures WHERE id = ?').run(id);
+export function deleteFeeStructure(db: DatabaseSync, tenantId: number, id: number): boolean {
+  const info = db
+    .prepare('DELETE FROM fee_structures WHERE id = ? AND tenant_id = ?')
+    .run(id, tenantId);
   return info.changes > 0;
 }
 
 export function listInvoices(
   db: DatabaseSync,
+  tenantId: number,
   filters: { admission_id?: number; status?: string; grade?: string; search?: string } = {}
 ): FeeInvoice[] {
-  const clauses: string[] = [];
-  const params: Array<string | number> = [];
+  const clauses: string[] = ['i.tenant_id = ?'];
+  const params: Array<string | number> = [tenantId];
 
   if (filters.admission_id) {
     clauses.push('i.admission_id = ?');
@@ -140,38 +152,41 @@ export function listInvoices(
     params.push(term, term, term, term);
   }
 
-  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  const rows = db
+  const where = `WHERE ${clauses.join(' AND ')}`;
+  return db
     .prepare(
       `SELECT i.*,
               a.student_name, a.application_no, a.grade, a.parent_name, a.whatsapp_number, a.parent_email,
               MAX(0, i.total_amount - i.discount_amount - i.paid_amount) AS balance_amount
        FROM fee_invoices i
-       JOIN admissions a ON a.id = i.admission_id
+       JOIN admissions a ON a.id = i.admission_id AND a.tenant_id = i.tenant_id
        ${where}
        ORDER BY i.created_at DESC, i.id DESC`
     )
     .all(...params) as unknown as FeeInvoice[];
-
-  return rows;
 }
 
-export function getInvoiceById(db: DatabaseSync, id: number): FeeInvoice | null {
+export function getInvoiceById(
+  db: DatabaseSync,
+  tenantId: number,
+  id: number
+): FeeInvoice | null {
   const row = db
     .prepare(
       `SELECT i.*,
               a.student_name, a.application_no, a.grade, a.parent_name, a.whatsapp_number, a.parent_email,
               MAX(0, i.total_amount - i.discount_amount - i.paid_amount) AS balance_amount
        FROM fee_invoices i
-       JOIN admissions a ON a.id = i.admission_id
-       WHERE i.id = ?`
+       JOIN admissions a ON a.id = i.admission_id AND a.tenant_id = i.tenant_id
+       WHERE i.id = ? AND i.tenant_id = ?`
     )
-    .get(id) as FeeInvoice | undefined;
+    .get(id, tenantId) as FeeInvoice | undefined;
   return row ?? null;
 }
 
 export function createInvoice(
   db: DatabaseSync,
+  tenantId: number,
   input: {
     admission_id: number;
     title: string;
@@ -181,8 +196,8 @@ export function createInvoice(
   }
 ): FeeInvoice {
   const admission = db
-    .prepare('SELECT id FROM admissions WHERE id = ?')
-    .get(input.admission_id) as { id: number } | undefined;
+    .prepare('SELECT id FROM admissions WHERE id = ? AND tenant_id = ?')
+    .get(input.admission_id, tenantId) as { id: number } | undefined;
   if (!admission) {
     throw new Error('Student admission record not found');
   }
@@ -202,17 +217,18 @@ export function createInvoice(
   const defaultDue = new Date(Date.now() + 14 * 86400_000).toISOString().slice(0, 10);
   const dueDate = input.due_date || defaultDue;
   const status = computeInvoiceStatus(totalAmount, discountAmount, 0, dueDate);
-  const invoiceNo = nextCode(db, 'fee_invoices', 'invoice_no', 'INV');
+  const invoiceNo = nextCode(db, tenantId, 'fee_invoices', 'invoice_no', 'INV');
   const now = new Date().toISOString();
 
   const info = db
     .prepare(
       `INSERT INTO fee_invoices (
-        invoice_no, admission_id, title, total_amount, discount_amount,
+        tenant_id, invoice_no, admission_id, title, total_amount, discount_amount,
         paid_amount, due_date, status, created_at
-      ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
     )
     .run(
+      tenantId,
       invoiceNo,
       input.admission_id,
       input.title.trim(),
@@ -223,11 +239,12 @@ export function createInvoice(
       now
     );
 
-  return getInvoiceById(db, Number(info.lastInsertRowid))!;
+  return getInvoiceById(db, tenantId, Number(info.lastInsertRowid))!;
 }
 
 export function updateInvoice(
   db: DatabaseSync,
+  tenantId: number,
   id: number,
   input: {
     title?: string;
@@ -236,7 +253,7 @@ export function updateInvoice(
     due_date?: string;
   }
 ): FeeInvoice {
-  const existing = getInvoiceById(db, id);
+  const existing = getInvoiceById(db, tenantId, id);
   if (!existing) {
     throw new Error('Fee invoice not found');
   }
@@ -275,37 +292,41 @@ export function updateInvoice(
   db.prepare(
     `UPDATE fee_invoices
      SET title = ?, total_amount = ?, discount_amount = ?, due_date = ?, status = ?
-     WHERE id = ?`
-  ).run(nextTitle, nextTotal, nextDiscount, nextDue, nextStatus, id);
+     WHERE id = ? AND tenant_id = ?`
+  ).run(nextTitle, nextTotal, nextDiscount, nextDue, nextStatus, id, tenantId);
 
-  return getInvoiceById(db, id)!;
+  return getInvoiceById(db, tenantId, id)!;
 }
 
-export function deleteInvoice(db: DatabaseSync, id: number): boolean {
-  const existing = getInvoiceById(db, id);
+export function deleteInvoice(db: DatabaseSync, tenantId: number, id: number): boolean {
+  const existing = getInvoiceById(db, tenantId, id);
   if (!existing) {
     return false;
   }
   if (existing.paid_amount > 0) {
     throw new Error('Cannot delete invoice with recorded payments');
   }
-  const info = db.prepare('DELETE FROM fee_invoices WHERE id = ?').run(id);
+  const info = db
+    .prepare('DELETE FROM fee_invoices WHERE id = ? AND tenant_id = ?')
+    .run(id, tenantId);
   return info.changes > 0;
 }
 
 export async function sendInvoiceNoticeWhatsApp(
   db: DatabaseSync,
+  tenantId: number,
   invoiceId: number
 ): Promise<WhatsAppMessage> {
-  const invoice = getInvoiceById(db, invoiceId);
+  const invoice = getInvoiceById(db, tenantId, invoiceId);
   if (!invoice) {
     throw new Error('Invoice not found');
   }
-  const settings = getSettings(db);
+  const settings = getSettings(db, tenantId);
   const net = Math.max(0, invoice.total_amount - invoice.discount_amount);
-  const text = `Dear ${invoice.parent_name ?? 'Parent'}, a fee item "${invoice.title}" (${invoice.invoice_no}) of ${settings.currency_symbol}${net.toLocaleString('en-IN')} has been added for ${invoice.student_name} (${invoice.grade}), due ${invoice.due_date}. - ${settings.school_name}`;
+  const sig = formatSchoolSignature(settings);
+  const text = `Dear ${invoice.parent_name ?? 'Parent'}, a fee item "${invoice.title}" (${invoice.invoice_no}) of ${settings.currency_symbol}${net.toLocaleString('en-IN')} has been added for ${invoice.student_name} (${invoice.grade}), due ${invoice.due_date}.\n\n${sig}`;
 
-  return sendWhatsAppMessage(db, {
+  return sendWhatsAppMessage(db, tenantId, {
     admission_id: invoice.admission_id,
     recipient_name: invoice.parent_name ?? 'Parent',
     recipient_phone: invoice.whatsapp_number ?? '',
@@ -317,23 +338,24 @@ export async function sendInvoiceNoticeWhatsApp(
 
 export function generateGradeInvoicesForAdmission(
   db: DatabaseSync,
+  tenantId: number,
   admissionId: number,
   dueDate?: string
 ): FeeInvoice[] {
-  const adm = db.prepare('SELECT * FROM admissions WHERE id = ?').get(admissionId) as
-    | Admission
-    | undefined;
+  const adm = db
+    .prepare('SELECT * FROM admissions WHERE id = ? AND tenant_id = ?')
+    .get(admissionId, tenantId) as Admission | undefined;
   if (!adm) throw new Error('Admission not found');
 
   const structures = db
-    .prepare('SELECT * FROM fee_structures WHERE grade = ? AND is_mandatory = 1')
-    .all(adm.grade) as unknown as FeeStructure[];
+    .prepare('SELECT * FROM fee_structures WHERE tenant_id = ? AND grade = ? AND is_mandatory = 1')
+    .all(tenantId, adm.grade) as unknown as FeeStructure[];
 
   const existingTitles = new Set(
     (
       db
-        .prepare('SELECT title FROM fee_invoices WHERE admission_id = ?')
-        .all(admissionId) as Array<{ title: string }>
+        .prepare('SELECT title FROM fee_invoices WHERE tenant_id = ? AND admission_id = ?')
+        .all(tenantId, admissionId) as Array<{ title: string }>
     ).map((r) => r.title)
   );
 
@@ -341,7 +363,7 @@ export function generateGradeInvoicesForAdmission(
   for (const s of structures) {
     if (existingTitles.has(s.title)) continue;
     created.push(
-      createInvoice(db, {
+      createInvoice(db, tenantId, {
         admission_id: admissionId,
         title: s.title,
         total_amount: s.amount,
@@ -355,6 +377,7 @@ export function generateGradeInvoicesForAdmission(
 
 export async function recordPayment(
   db: DatabaseSync,
+  tenantId: number,
   input: {
     invoice_id: number;
     amount: number;
@@ -370,7 +393,7 @@ export async function recordPayment(
   whatsapp_message: WhatsAppMessage | null;
   email_message: EmailMessage | null;
 }> {
-  const invoice = getInvoiceById(db, input.invoice_id);
+  const invoice = getInvoiceById(db, tenantId, input.invoice_id);
   if (!invoice) {
     throw new Error('Fee invoice not found');
   }
@@ -387,7 +410,7 @@ export async function recordPayment(
     throw new Error(`Payment amount (${amount}) exceeds remaining balance (${balance})`);
   }
 
-  const receiptNo = nextCode(db, 'fee_payments', 'receipt_no', 'RCPT');
+  const receiptNo = nextCode(db, tenantId, 'fee_payments', 'receipt_no', 'RCPT');
   const now = new Date().toISOString();
   const newPaid = Number((invoice.paid_amount + amount).toFixed(2));
   const newStatus = computeInvoiceStatus(
@@ -400,10 +423,11 @@ export async function recordPayment(
   const insertInfo = db
     .prepare(
       `INSERT INTO fee_payments (
-        receipt_no, invoice_id, admission_id, amount, payment_method, reference_no, notes, paid_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        tenant_id, receipt_no, invoice_id, admission_id, amount, payment_method, reference_no, notes, paid_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
+      tenantId,
       receiptNo,
       invoice.id,
       invoice.admission_id,
@@ -414,31 +438,33 @@ export async function recordPayment(
       now
     );
 
-  db.prepare('UPDATE fee_invoices SET paid_amount = ?, status = ? WHERE id = ?').run(
+  db.prepare('UPDATE fee_invoices SET paid_amount = ?, status = ? WHERE id = ? AND tenant_id = ?').run(
     newPaid,
     newStatus,
-    invoice.id
+    invoice.id,
+    tenantId
   );
 
   const payment = db
     .prepare(
-      `SELECT p.*, a.student_name, a.grade, i.invoice_no, i.title AS invoice_title
+      `SELECT p.*, a.student_name, a.application_no, a.grade, i.invoice_no, i.title AS invoice_title
        FROM fee_payments p
-       JOIN admissions a ON a.id = p.admission_id
-       JOIN fee_invoices i ON i.id = p.invoice_id
-       WHERE p.id = ?`
+       JOIN admissions a ON a.id = p.admission_id AND a.tenant_id = p.tenant_id
+       JOIN fee_invoices i ON i.id = p.invoice_id AND i.tenant_id = p.tenant_id
+       WHERE p.id = ? AND p.tenant_id = ?`
     )
-    .get(Number(insertInfo.lastInsertRowid)) as unknown as FeePayment;
+    .get(Number(insertInfo.lastInsertRowid), tenantId) as unknown as FeePayment;
 
-  const updatedInvoice = getInvoiceById(db, invoice.id)!;
+  const updatedInvoice = getInvoiceById(db, tenantId, invoice.id)!;
+  const settings = getSettings(db, tenantId);
+  const sig = formatSchoolSignature(settings);
 
   let whatsappMessage: WhatsAppMessage | null = null;
   if (input.sendWhatsAppReceipt && updatedInvoice.whatsapp_number) {
-    const settings = getSettings(db);
     const remaining = updatedInvoice.balance_amount ?? 0;
-    const text = `Thank you ${updatedInvoice.parent_name ?? 'Parent'}! Received ${settings.currency_symbol}${amount.toLocaleString('en-IN')} for ${updatedInvoice.student_name} (Receipt ${receiptNo}, Invoice ${updatedInvoice.invoice_no}). Remaining balance: ${settings.currency_symbol}${remaining.toLocaleString('en-IN')}. - ${settings.school_name}`;
+    const text = `Thank you ${updatedInvoice.parent_name ?? 'Parent'}! Received ${settings.currency_symbol}${amount.toLocaleString('en-IN')} for ${updatedInvoice.student_name} (Receipt ${receiptNo}, Invoice ${updatedInvoice.invoice_no}). Remaining balance: ${settings.currency_symbol}${remaining.toLocaleString('en-IN')}.\n\n${sig}`;
 
-    whatsappMessage = await sendWhatsAppMessage(db, {
+    whatsappMessage = await sendWhatsAppMessage(db, tenantId, {
       admission_id: updatedInvoice.admission_id,
       recipient_name: updatedInvoice.parent_name ?? 'Parent',
       recipient_phone: updatedInvoice.whatsapp_number,
@@ -450,12 +476,11 @@ export async function recordPayment(
 
   let emailMessage: EmailMessage | null = null;
   if (input.sendEmailReceipt && isValidEmail(updatedInvoice.parent_email ?? '')) {
-    const settings = getSettings(db);
     const remaining = updatedInvoice.balance_amount ?? 0;
     const subject = `Fee Payment Receipt ${receiptNo} — ${updatedInvoice.student_name}`;
-    const body = `Dear ${updatedInvoice.parent_name ?? 'Parent'},\n\nThank you for your payment of ${settings.currency_symbol}${amount.toLocaleString('en-IN')} for ${updatedInvoice.student_name} (${updatedInvoice.grade}).\n\nReceipt No: ${receiptNo}\nInvoice: ${updatedInvoice.invoice_no} (${updatedInvoice.title})\nRemaining Balance: ${settings.currency_symbol}${remaining.toLocaleString('en-IN')}\n\nRegards,\n${settings.school_name}`;
+    const body = `Dear ${updatedInvoice.parent_name ?? 'Parent'},\n\nThank you for your payment of ${settings.currency_symbol}${amount.toLocaleString('en-IN')} for ${updatedInvoice.student_name} (${updatedInvoice.grade}).\n\nReceipt No: ${receiptNo}\nInvoice: ${updatedInvoice.invoice_no} (${updatedInvoice.title})\nRemaining Balance: ${settings.currency_symbol}${remaining.toLocaleString('en-IN')}\n\n${sig}`;
 
-    emailMessage = await sendEmailMessage(db, {
+    emailMessage = await sendEmailMessage(db, tenantId, {
       admission_id: updatedInvoice.admission_id,
       recipient_name: updatedInvoice.parent_name ?? 'Parent',
       recipient_email: updatedInvoice.parent_email!,
@@ -475,6 +500,7 @@ export async function recordPayment(
 
 export function listPayments(
   db: DatabaseSync,
+  tenantId: number,
   filters: {
     admission_id?: number;
     payment_method?: string;
@@ -483,8 +509,8 @@ export function listPayments(
     to?: string;
   } = {}
 ): FeePayment[] {
-  const clauses: string[] = [];
-  const params: Array<string | number> = [];
+  const clauses: string[] = ['p.tenant_id = ?'];
+  const params: Array<string | number> = [tenantId];
 
   if (filters.admission_id) {
     clauses.push('p.admission_id = ?');
@@ -510,13 +536,13 @@ export function listPayments(
     params.push(filters.to);
   }
 
-  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const where = `WHERE ${clauses.join(' AND ')}`;
   return db
     .prepare(
       `SELECT p.*, a.student_name, a.application_no, a.grade, i.invoice_no, i.title AS invoice_title
        FROM fee_payments p
-       JOIN admissions a ON a.id = p.admission_id
-       JOIN fee_invoices i ON i.id = p.invoice_id
+       JOIN admissions a ON a.id = p.admission_id AND a.tenant_id = p.tenant_id
+       JOIN fee_invoices i ON i.id = p.invoice_id AND i.tenant_id = p.tenant_id
        ${where}
        ORDER BY p.paid_at DESC, p.id DESC`
     )
@@ -525,6 +551,7 @@ export function listPayments(
 
 export function getStudentFeesByApplicationNo(
   db: DatabaseSync,
+  tenantId: number,
   rawApplicationNo: string
 ): {
   admission: Admission;
@@ -545,13 +572,13 @@ export function getStudentFeesByApplicationNo(
   }
 
   let admission = db
-    .prepare('SELECT * FROM admissions WHERE lower(application_no) = lower(?)')
-    .get(query) as Admission | undefined;
+    .prepare('SELECT * FROM admissions WHERE tenant_id = ? AND lower(application_no) = lower(?)')
+    .get(tenantId, query) as Admission | undefined;
 
   if (!admission) {
     const suffixMatches = db
-      .prepare('SELECT * FROM admissions WHERE lower(application_no) LIKE lower(?)')
-      .all(`%-${query}`) as unknown as Admission[];
+      .prepare('SELECT * FROM admissions WHERE tenant_id = ? AND lower(application_no) LIKE lower(?)')
+      .all(tenantId, `%-${query}`) as unknown as Admission[];
     if (suffixMatches.length === 1) {
       admission = suffixMatches[0];
     }
@@ -561,9 +588,9 @@ export function getStudentFeesByApplicationNo(
     throw new Error(`Admission number "${query}" not found`);
   }
 
-  const invoices = listInvoices(db, { admission_id: admission.id });
-  const payments = listPayments(db, { admission_id: admission.id });
-  const gradeStructures = listFeeStructures(db, admission.grade);
+  const invoices = listInvoices(db, tenantId, { admission_id: admission.id });
+  const payments = listPayments(db, tenantId, { admission_id: admission.id });
+  const gradeStructures = listFeeStructures(db, tenantId, admission.grade);
 
   const totals = invoices.reduce(
     (acc, inv) => {
@@ -594,9 +621,10 @@ export function getStudentFeesByApplicationNo(
 
 export async function sendFeeReminderWhatsApp(
   db: DatabaseSync,
+  tenantId: number,
   invoiceId: number
 ): Promise<WhatsAppMessage> {
-  const invoice = getInvoiceById(db, invoiceId);
+  const invoice = getInvoiceById(db, tenantId, invoiceId);
   if (!invoice) {
     throw new Error('Invoice not found');
   }
@@ -604,10 +632,11 @@ export async function sendFeeReminderWhatsApp(
   if (balance <= 0) {
     throw new Error('This invoice is already fully paid');
   }
-  const settings = getSettings(db);
-  const text = `Dear ${invoice.parent_name ?? 'Parent'}, a fee balance of ${settings.currency_symbol}${balance.toLocaleString('en-IN')} is pending for ${invoice.student_name} (${invoice.grade}) on ${invoice.invoice_no} (${invoice.title}), due ${invoice.due_date}. Please complete payment at your earliest convenience. - ${settings.school_name}`;
+  const settings = getSettings(db, tenantId);
+  const sig = formatSchoolSignature(settings);
+  const text = `Dear ${invoice.parent_name ?? 'Parent'}, a fee balance of ${settings.currency_symbol}${balance.toLocaleString('en-IN')} is pending for ${invoice.student_name} (${invoice.grade}) on ${invoice.invoice_no} (${invoice.title}), due ${invoice.due_date}. Please complete payment at your earliest convenience.\n\n${sig}`;
 
-  return sendWhatsAppMessage(db, {
+  return sendWhatsAppMessage(db, tenantId, {
     admission_id: invoice.admission_id,
     recipient_name: invoice.parent_name ?? 'Parent',
     recipient_phone: invoice.whatsapp_number ?? '',
@@ -618,22 +647,23 @@ export async function sendFeeReminderWhatsApp(
 }
 
 export async function sendAllDueRemindersWhatsApp(
-  db: DatabaseSync
+  db: DatabaseSync,
+  tenantId: number
 ): Promise<{ total: number; sent: number; failed: number; messages: WhatsAppMessage[] }> {
   const pendingInvoices = db
     .prepare(
       `SELECT i.id
        FROM fee_invoices i
-       WHERE (i.total_amount - i.discount_amount - i.paid_amount) > 0
+       WHERE i.tenant_id = ? AND (i.total_amount - i.discount_amount - i.paid_amount) > 0
        ORDER BY i.due_date ASC`
     )
-    .all() as Array<{ id: number }>;
+    .all(tenantId) as Array<{ id: number }>;
 
   const messages: WhatsAppMessage[] = [];
   let sent = 0;
   let failed = 0;
   for (const row of pendingInvoices) {
-    const msg = await sendFeeReminderWhatsApp(db, row.id);
+    const msg = await sendFeeReminderWhatsApp(db, tenantId, row.id);
     messages.push(msg);
     if (msg.status === 'failed') failed++;
     else sent++;
@@ -649,21 +679,23 @@ export async function sendAllDueRemindersWhatsApp(
 
 export async function sendInvoiceNoticeEmail(
   db: DatabaseSync,
+  tenantId: number,
   invoiceId: number
 ): Promise<EmailMessage> {
-  const invoice = getInvoiceById(db, invoiceId);
+  const invoice = getInvoiceById(db, tenantId, invoiceId);
   if (!invoice) {
     throw new Error('Invoice not found');
   }
   if (!isValidEmail(invoice.parent_email ?? '')) {
     throw new Error(`No valid parent email on file for ${invoice.student_name}`);
   }
-  const settings = getSettings(db);
+  const settings = getSettings(db, tenantId);
+  const sig = formatSchoolSignature(settings);
   const net = Math.max(0, invoice.total_amount - invoice.discount_amount);
   const subject = `New Fee Invoice ${invoice.invoice_no} — ${invoice.student_name}`;
-  const body = `Dear ${invoice.parent_name ?? 'Parent'},\n\nA fee item "${invoice.title}" (${invoice.invoice_no}) of ${settings.currency_symbol}${net.toLocaleString('en-IN')} has been added for ${invoice.student_name} (${invoice.grade}), due ${invoice.due_date}.\n\nRegards,\n${settings.school_name}`;
+  const body = `Dear ${invoice.parent_name ?? 'Parent'},\n\nA fee item "${invoice.title}" (${invoice.invoice_no}) of ${settings.currency_symbol}${net.toLocaleString('en-IN')} has been added for ${invoice.student_name} (${invoice.grade}), due ${invoice.due_date}.\n\n${sig}`;
 
-  return sendEmailMessage(db, {
+  return sendEmailMessage(db, tenantId, {
     admission_id: invoice.admission_id,
     recipient_name: invoice.parent_name ?? 'Parent',
     recipient_email: invoice.parent_email!,
@@ -675,9 +707,10 @@ export async function sendInvoiceNoticeEmail(
 
 export async function sendFeeReminderEmail(
   db: DatabaseSync,
+  tenantId: number,
   invoiceId: number
 ): Promise<EmailMessage> {
-  const invoice = getInvoiceById(db, invoiceId);
+  const invoice = getInvoiceById(db, tenantId, invoiceId);
   if (!invoice) {
     throw new Error('Invoice not found');
   }
@@ -688,11 +721,12 @@ export async function sendFeeReminderEmail(
   if (!isValidEmail(invoice.parent_email ?? '')) {
     throw new Error(`No valid parent email on file for ${invoice.student_name}`);
   }
-  const settings = getSettings(db);
+  const settings = getSettings(db, tenantId);
+  const sig = formatSchoolSignature(settings);
   const subject = `Fee Payment Reminder (${invoice.invoice_no}) — ${invoice.student_name}`;
-  const body = `Dear ${invoice.parent_name ?? 'Parent'},\n\nA fee balance of ${settings.currency_symbol}${balance.toLocaleString('en-IN')} is pending for ${invoice.student_name} (${invoice.grade}) on ${invoice.invoice_no} (${invoice.title}), due ${invoice.due_date}.\n\nPlease complete payment at your earliest convenience.\n\nRegards,\n${settings.school_name}`;
+  const body = `Dear ${invoice.parent_name ?? 'Parent'},\n\nA fee balance of ${settings.currency_symbol}${balance.toLocaleString('en-IN')} is pending for ${invoice.student_name} (${invoice.grade}) on ${invoice.invoice_no} (${invoice.title}), due ${invoice.due_date}.\n\nPlease complete payment at your earliest convenience.\n\n${sig}`;
 
-  return sendEmailMessage(db, {
+  return sendEmailMessage(db, tenantId, {
     admission_id: invoice.admission_id,
     recipient_name: invoice.parent_name ?? 'Parent',
     recipient_email: invoice.parent_email!,
@@ -703,7 +737,8 @@ export async function sendFeeReminderEmail(
 }
 
 export async function sendAllDueRemindersEmail(
-  db: DatabaseSync
+  db: DatabaseSync,
+  tenantId: number
 ): Promise<{
   total: number;
   sent: number;
@@ -715,11 +750,11 @@ export async function sendAllDueRemindersEmail(
     .prepare(
       `SELECT i.id, a.parent_email
        FROM fee_invoices i
-       JOIN admissions a ON a.id = i.admission_id
-       WHERE (i.total_amount - i.discount_amount - i.paid_amount) > 0
+       JOIN admissions a ON a.id = i.admission_id AND a.tenant_id = i.tenant_id
+       WHERE i.tenant_id = ? AND (i.total_amount - i.discount_amount - i.paid_amount) > 0
        ORDER BY i.due_date ASC`
     )
-    .all() as Array<{ id: number; parent_email: string }>;
+    .all(tenantId) as Array<{ id: number; parent_email: string }>;
 
   const messages: EmailMessage[] = [];
   let sent = 0;
@@ -730,7 +765,7 @@ export async function sendAllDueRemindersEmail(
       skippedNoEmail++;
       continue;
     }
-    const msg = await sendFeeReminderEmail(db, row.id);
+    const msg = await sendFeeReminderEmail(db, tenantId, row.id);
     messages.push(msg);
     if (msg.status === 'failed') failed++;
     else sent++;

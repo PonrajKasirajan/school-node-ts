@@ -371,4 +371,86 @@ describe('SchoolDesk Node.ts API', () => {
     const csv = await csvRes.text();
     assert.ok(csv.includes('Recipient Email'));
   });
+
+  it('isolates data per school tenant and includes tenant logo & address in communications', async () => {
+    // Check seeded tenants (Greenfield & Butterfly Kids)
+    const tenantsRes = await fetch(`${baseUrl}/api/tenants`);
+    assert.equal(tenantsRes.status, 200);
+    const tenantsData = (await tenantsRes.json()) as {
+      tenants: Array<{ id: number; slug: string; name: string; logo_url: string; address: string }>;
+    };
+    assert.ok(tenantsData.tenants.some((t) => t.slug === 'butterfly-kids'));
+    assert.ok(tenantsData.tenants.some((t) => t.slug === 'schooldesk-node-ts'));
+
+    // Create a brand new tenant with custom logo and address
+    const createTenantRes = await fetch(`${baseUrl}/api/tenants`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Sunrise Montessori',
+        slug: 'sunrise-montessori',
+        address: '99 Sunrise Lane, Kochi 682001',
+        phone: '+91 484 222 3344',
+        email: 'hello@sunrisemontessori.in',
+        logo_url: 'https://example.com/sunrise-logo.png',
+        primary_color: '#059669',
+      }),
+    });
+    assert.equal(createTenantRes.status, 201);
+    const createdTenant = (await createTenantRes.json()) as {
+      tenant: { id: number; slug: string; logo_url: string; address: string };
+    };
+    assert.equal(createdTenant.tenant.slug, 'sunrise-montessori');
+    assert.equal(createdTenant.tenant.logo_url, 'https://example.com/sunrise-logo.png');
+
+    // Verify new tenant has isolated admissions (0 admissions initially)
+    const admRes = await fetch(`${baseUrl}/api/admissions`, {
+      headers: { 'X-Tenant-ID': String(createdTenant.tenant.id) },
+    });
+    assert.equal(admRes.status, 200);
+    const admData = (await admRes.json()) as { admissions: unknown[] };
+    assert.equal(admData.admissions.length, 0);
+
+    // Create an admission in the new tenant with WhatsApp + Email welcome
+    const newAdmRes = await fetch(`${baseUrl}/api/admissions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Tenant-ID': String(createdTenant.tenant.id),
+      },
+      body: JSON.stringify({
+        student_name: 'Neha Thomas',
+        grade: 'Nursery',
+        parent_name: 'Mary Thomas',
+        parent_phone: '9895011223',
+        parent_email: 'mary.thomas@example.com',
+        status: 'enrolled',
+        sendWhatsAppWelcome: true,
+        sendEmailWelcome: true,
+        autoGenerateFees: true,
+      }),
+    });
+    assert.equal(newAdmRes.status, 201);
+    const newAdmData = (await newAdmRes.json()) as {
+      admission: { application_no: string };
+      whatsapp_message: { message_body: string } | null;
+      email_message: { message_body: string } | null;
+    };
+    // Independent sequence starts at ADM-YYYY-0001 for the new tenant
+    assert.ok(newAdmData.admission.application_no.endsWith('-0001'));
+    // Communications include the tenant's school name, address, and phone
+    assert.ok(newAdmData.whatsapp_message?.message_body.includes('99 Sunrise Lane, Kochi 682001'));
+    assert.ok(newAdmData.whatsapp_message?.message_body.includes('+91 484 222 3344'));
+    assert.ok(newAdmData.email_message?.message_body.includes('99 Sunrise Lane, Kochi 682001'));
+
+    // Query butterfly-kids tenant via ?tenant=butterfly-kids
+    const bkRes = await fetch(`${baseUrl}/api/settings?tenant=butterfly-kids`);
+    assert.equal(bkRes.status, 200);
+    const bkData = (await bkRes.json()) as {
+      settings: { school_name: string; logo_url: string; school_address: string };
+    };
+    assert.equal(bkData.settings.school_name, 'Butterfly Kids Pre-School');
+    assert.ok(bkData.settings.logo_url.startsWith('data:image/svg+xml'));
+    assert.ok(bkData.settings.school_address.includes('Chennai'));
+  });
 });

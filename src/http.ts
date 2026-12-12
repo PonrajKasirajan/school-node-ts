@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
+import type { Tenant } from './types.ts';
 
 export interface HttpContext {
   req: IncomingMessage;
@@ -8,6 +9,7 @@ export interface HttpContext {
   url: URL;
   params: Record<string, string>;
   body: Record<string, unknown>;
+  tenant: Tenant;
 }
 
 export type RouteHandler = (ctx: HttpContext) => Promise<void> | void;

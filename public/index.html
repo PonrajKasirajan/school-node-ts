@@ -10,10 +10,20 @@
   <div class="app-shell">
     <aside class="sidebar" id="sidebar">
       <div class="brand">
-        <div class="brand-mark">SD</div>
-        <div>
+        <img id="sidebar-logo-img" class="brand-logo" alt="School Logo" style="display:none;" />
+        <div class="brand-mark" id="sidebar-logo-fallback">SD</div>
+        <div style="min-width:0;">
           <div class="brand-title" id="sidebar-school-name">Greenfield Public School</div>
           <div class="brand-sub" id="sidebar-academic-year">AY 2026-2027</div>
+          <div class="brand-addr" id="sidebar-school-address"></div>
+        </div>
+      </div>
+
+      <div class="tenant-box">
+        <label class="tenant-label" for="tenant-switcher">Active School Tenant</label>
+        <div style="display:flex; gap:6px;">
+          <select id="tenant-switcher" class="tenant-select"></select>
+          <button type="button" class="btn btn-sm btn-secondary" id="new-tenant-btn" title="Add New School Tenant" style="padding:5px 8px;">+</button>
         </div>
       </div>
 
@@ -366,6 +376,7 @@
                     <option value="admission_docs">Admission Documents Reminder</option>
                     <option value="ptm">Parent-Teacher Meeting Notice</option>
                     <option value="holiday">School Holiday Notice</option>
+                    <option value="school_address">School Address &amp; Contact Card</option>
                   </select>
                 </div>
               </div>
@@ -400,8 +411,8 @@
                 </div>
               </div>
               <div class="form-row">
-                <label>Broadcast Message * <span class="hint">Variables: {{parent_name}}, {{student_name}}, {{grade}}, {{school_name}}</span></label>
-                <textarea id="wa-bc-body" class="input" rows="4" required>Dear {{parent_name}}, reminder from {{school_name}} regarding {{student_name}} ({{grade}}): </textarea>
+                <label>Broadcast Message * <span class="hint">Variables: {{parent_name}}, {{student_name}}, {{grade}}, {{school_name}}, {{school_address}}, {{school_phone}}</span></label>
+                <textarea id="wa-bc-body" class="input" rows="4" required>Dear {{parent_name}}, reminder from {{school_name}} ({{school_address}}) regarding {{student_name}} ({{grade}}): </textarea>
               </div>
               <div class="form-actions">
                 <button type="submit" class="btn btn-primary">📢 Send Broadcast</button>
@@ -488,6 +499,7 @@
                     <option value="admission_docs">Admission Documents Reminder</option>
                     <option value="ptm">Parent-Teacher Meeting Notice</option>
                     <option value="holiday">School Holiday Notice</option>
+                    <option value="school_address">School Address &amp; Contact Card</option>
                   </select>
                 </div>
               </div>
@@ -530,13 +542,15 @@
                 <input type="text" id="email-bc-subject" class="input" required value="Important Update from {{school_name}} — {{student_name}}" />
               </div>
               <div class="form-row">
-                <label>Broadcast Message * <span class="hint">Variables: {{parent_name}}, {{student_name}}, {{grade}}, {{school_name}}</span></label>
+                <label>Broadcast Message * <span class="hint">Variables: {{parent_name}}, {{student_name}}, {{grade}}, {{school_name}}, {{school_address}}, {{school_phone}}</span></label>
                 <textarea id="email-bc-body" class="input" rows="4" required>Dear {{parent_name}},
 
 This is an update from {{school_name}} regarding {{student_name}} ({{grade}}).
 
 Regards,
-{{school_name}}</textarea>
+{{school_name}}
+{{school_address}}
+{{school_phone}}</textarea>
               </div>
               <div class="form-actions">
                 <button type="submit" class="btn btn-primary">📢 Send Bulk Email</button>
@@ -609,6 +623,7 @@ Regards,
           <button class="subtab" data-rep-tab="email">Email Communication Report</button>
         </div>
 
+        <div class="card report-letterhead" id="report-letterhead"></div>
         <div id="report-content"></div>
       </section>
 
@@ -637,6 +652,38 @@ Regards,
               <div class="form-row">
                 <label>Default Country Code (for 10-digit numbers)</label>
                 <input type="text" id="set-country-code" class="input" placeholder="91" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label>School Address (included on receipts, reports, WhatsApp &amp; Email)</label>
+              <textarea id="set-school-address" class="input" rows="2" placeholder="Street, Area, City, PIN"></textarea>
+            </div>
+            <div class="grid-2-tight">
+              <div class="form-row">
+                <label>School Phone</label>
+                <input type="text" id="set-school-phone" class="input" placeholder="+91 98765 43210" />
+              </div>
+              <div class="form-row">
+                <label>School Email</label>
+                <input type="email" id="set-school-email" class="input" placeholder="info@school.edu" />
+              </div>
+            </div>
+            <div class="grid-2-tight">
+              <div class="form-row">
+                <label>School Website</label>
+                <input type="text" id="set-school-website" class="input" placeholder="https://butterfly-kids.onrender.com" />
+              </div>
+              <div class="form-row">
+                <label>Theme Color</label>
+                <input type="color" id="set-primary-color" class="input" style="height:36px; padding:2px 6px;" value="#2563eb" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label>School Logo (Upload image or paste URL — shown in header, receipts, reports &amp; emails)</label>
+              <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+                <img id="set-logo-preview" alt="Logo preview" style="width:44px;height:44px;border-radius:8px;object-fit:cover;border:1px solid var(--border);display:none;" />
+                <input type="text" id="set-logo-url" class="input" style="flex:1; min-width:200px;" placeholder="https://... or upload an image file" />
+                <input type="file" id="set-logo-file" accept="image/*" class="input" style="max-width:210px;" />
               </div>
             </div>
             <hr class="divider" />

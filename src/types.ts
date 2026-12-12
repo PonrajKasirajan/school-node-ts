@@ -48,10 +48,60 @@ export type EmailProvider = 'mock' | 'smtp';
 
 export type EmailMessageStatus = 'queued' | 'sent' | 'delivered' | 'failed';
 
+export interface Tenant {
+  id: number;
+  slug: string;
+  name: string;
+  tagline: string;
+  academic_year: string;
+  currency_symbol: string;
+  logo_url: string;
+  address: string;
+  phone: string;
+  email: string;
+  website: string;
+  primary_color: string;
+  created_at: string;
+}
+
+export interface CreateTenantInput {
+  slug?: string;
+  name: string;
+  tagline?: string;
+  academic_year?: string;
+  currency_symbol?: string;
+  logo_url?: string;
+  address?: string;
+  phone?: string;
+  email?: string;
+  website?: string;
+  primary_color?: string;
+  seedDefaultFeeStructures?: boolean;
+}
+
+export interface UpdateTenantInput {
+  name?: string;
+  tagline?: string;
+  academic_year?: string;
+  currency_symbol?: string;
+  logo_url?: string;
+  address?: string;
+  phone?: string;
+  email?: string;
+  website?: string;
+  primary_color?: string;
+}
+
 export interface SchoolSettings {
   school_name: string;
   academic_year: string;
   currency_symbol: string;
+  logo_url: string;
+  school_address: string;
+  school_phone: string;
+  school_email: string;
+  school_website: string;
+  primary_color: string;
   whatsapp_mode: 'mock' | 'cloud_api';
   whatsapp_phone_number_id: string;
   whatsapp_access_token: string;
@@ -68,6 +118,7 @@ export interface SchoolSettings {
 
 export interface Admission {
   id: number;
+  tenant_id: number;
   application_no: string;
   student_name: string;
   dob: string;
@@ -124,6 +175,7 @@ export interface UpdateAdmissionInput {
 
 export interface FeeStructure {
   id: number;
+  tenant_id: number;
   grade: string;
   title: string;
   amount: number;
@@ -133,6 +185,7 @@ export interface FeeStructure {
 
 export interface FeeInvoice {
   id: number;
+  tenant_id: number;
   invoice_no: string;
   admission_id: number;
   title: string;
@@ -153,6 +206,7 @@ export interface FeeInvoice {
 
 export interface FeePayment {
   id: number;
+  tenant_id: number;
   receipt_no: string;
   invoice_id: number;
   admission_id: number;
@@ -169,6 +223,7 @@ export interface FeePayment {
 
 export interface WhatsAppMessage {
   id: number;
+  tenant_id: number;
   admission_id: number | null;
   recipient_name: string;
   recipient_phone: string;
@@ -196,6 +251,7 @@ export interface SendWhatsAppInput {
 
 export interface EmailMessage {
   id: number;
+  tenant_id: number;
   admission_id: number | null;
   recipient_name: string;
   recipient_email: string;

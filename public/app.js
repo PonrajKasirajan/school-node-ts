@@ -1,9 +1,19 @@
 const state = {
+  tenants: [],
+  activeTenantId: null,
+  activeTenantSlug: '',
   settings: {
     school_name: 'Greenfield Public School',
     academic_year: '2026-2027',
     currency_symbol: '₹',
+    logo_url: '',
+    school_address: '',
+    school_phone: '',
+    school_email: '',
+    school_website: '',
+    primary_color: '#2563eb',
     whatsapp_mode: 'mock',
+    email_mode: 'mock',
   },
   admissions: [],
   invoices: [],
@@ -76,8 +86,15 @@ function toast(msg, type = 'info', actionLink = '', actionLabel = 'Open in Whats
 }
 
 async function api(path, options = {}) {
+  const tenantHeaders = state.activeTenantId
+    ? { 'X-Tenant-ID': String(state.activeTenantId) }
+    : {};
   const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...tenantHeaders,
+      ...(options.headers || {}),
+    },
     ...options,
   });
   const data = await res.json().catch(() => ({}));
@@ -85,6 +102,31 @@ async function api(path, options = {}) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }
   return data;
+}
+
+function readImageAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    if (!file) return resolve('');
+    if (file.size > 512 * 1024) {
+      return reject(new Error('Logo image must be under 500 KB'));
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read image file'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function schoolSignatureText() {
+  const s = state.settings;
+  const lines = [s.school_name];
+  if (s.school_address) lines.push(s.school_address);
+  const parts = [];
+  if (s.school_phone) parts.push(`Tel: ${s.school_phone}`);
+  if (s.school_email) parts.push(s.school_email);
+  if (s.school_website) parts.push(s.school_website);
+  if (parts.length) lines.push(parts.join(' | '));
+  return lines.join('\n');
 }
 
 function openModal(title, htmlContent) {
@@ -156,11 +198,61 @@ async function switchView(view) {
   else if (view === 'settings') await loadSettingsView();
 }
 
-async function loadSettings() {
-  const { settings } = await api('/api/settings');
-  state.settings = settings;
+function applyBrandUI(settings) {
   document.getElementById('sidebar-school-name').textContent = settings.school_name;
   document.getElementById('sidebar-academic-year').textContent = `AY ${settings.academic_year}`;
+  const addrEl = document.getElementById('sidebar-school-address');
+  if (addrEl) {
+    addrEl.textContent = settings.school_address || '';
+  }
+
+  const logoImg = document.getElementById('sidebar-logo-img');
+  const logoFallback = document.getElementById('sidebar-logo-fallback');
+  if (settings.logo_url) {
+    logoImg.src = settings.logo_url;
+    logoImg.style.display = 'block';
+    logoFallback.style.display = 'none';
+  } else {
+    logoImg.style.display = 'none';
+    logoFallback.style.display = 'grid';
+    const initials = settings.school_name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0].toUpperCase())
+      .join('');
+    logoFallback.textContent = initials || 'SD';
+  }
+
+  if (settings.primary_color) {
+    document.documentElement.style.setProperty('--primary', settings.primary_color);
+    document.documentElement.style.setProperty('--sidebar-active', settings.primary_color);
+  }
+
+  const letterhead = document.getElementById('report-letterhead');
+  if (letterhead) {
+    const contactLine = [
+      settings.school_phone ? `Tel: ${esc(settings.school_phone)}` : '',
+      settings.school_email ? esc(settings.school_email) : '',
+      settings.school_website ? esc(settings.school_website) : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    letterhead.innerHTML = `
+      ${
+        settings.logo_url
+          ? `<img src="${esc(settings.logo_url)}" alt="${esc(settings.school_name)}" />`
+          : ''
+      }
+      <div>
+        <strong style="font-size:17px;">${esc(settings.school_name)}</strong>
+        <span class="muted" style="margin-left:8px;">AY ${esc(settings.academic_year)}</span>
+        ${settings.school_address ? `<div class="muted">${esc(settings.school_address)}</div>` : ''}
+        ${contactLine ? `<div class="muted">${contactLine}</div>` : ''}
+      </div>
+    `;
+  }
+
   document.getElementById('wa-mode-pill').textContent =
     settings.whatsapp_mode === 'cloud_api'
       ? 'WhatsApp: Meta Cloud API'
@@ -170,6 +262,148 @@ async function loadSettings() {
     emailPill.textContent =
       settings.email_mode === 'smtp' ? 'Email: SMTP Live' : 'Email: Mock Sandbox';
   }
+}
+
+async function loadTenants() {
+  const urlParams = new URLSearchParams(window.location.search);
+  const urlTenant = urlParams.get('tenant');
+  const savedKey = `schooldesk_tenant_${window.location.host}`;
+  const savedTenantId = !urlTenant ? localStorage.getItem(savedKey) : null;
+
+  const query = urlTenant ? `?tenant=${encodeURIComponent(urlTenant)}` : '';
+  const data = await api(`/api/tenants${query}`, {
+    headers: savedTenantId ? { 'X-Tenant-ID': savedTenantId } : {},
+  });
+
+  state.tenants = data.tenants;
+  const active = data.active_tenant || data.tenants[0];
+  if (active) {
+    state.activeTenantId = active.id;
+    state.activeTenantSlug = active.slug;
+    localStorage.setItem(savedKey, String(active.id));
+  }
+
+  const sel = document.getElementById('tenant-switcher');
+  if (sel) {
+    sel.innerHTML = state.tenants
+      .map(
+        (t) =>
+          `<option value="${t.id}" ${t.id === state.activeTenantId ? 'selected' : ''}>${esc(t.name)}</option>`
+      )
+      .join('');
+  }
+}
+
+async function loadSettings() {
+  const { settings, tenant } = await api('/api/settings');
+  state.settings = settings;
+  if (tenant) {
+    state.activeTenantId = tenant.id;
+    state.activeTenantSlug = tenant.slug;
+  }
+  applyBrandUI(settings);
+}
+
+function openNewTenantModal() {
+  openModal(
+    'Add New School Tenant',
+    `<form id="new-tenant-form" class="stack-form">
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>School Name *</label>
+          <input type="text" name="name" class="input" placeholder="e.g. Little Angels Academy" required />
+        </div>
+        <div class="form-row">
+          <label>URL Slug (optional)</label>
+          <input type="text" name="slug" class="input" placeholder="e.g. little-angels" />
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Academic Year</label>
+          <input type="text" name="academic_year" class="input" value="2026-2027" />
+        </div>
+        <div class="form-row">
+          <label>Currency Symbol</label>
+          <input type="text" name="currency_symbol" class="input" value="₹" maxlength="4" />
+        </div>
+      </div>
+      <div class="form-row">
+        <label>School Address</label>
+        <textarea name="address" class="input" rows="2" placeholder="Full campus address"></textarea>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Phone</label>
+          <input type="text" name="phone" class="input" placeholder="+91 ..." />
+        </div>
+        <div class="form-row">
+          <label>Email</label>
+          <input type="email" name="email" class="input" placeholder="office@school.edu" />
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Logo URL (or upload below)</label>
+          <input type="text" name="logo_url" id="nt-logo-url" class="input" placeholder="https://..." />
+        </div>
+        <div class="form-row">
+          <label>Brand Color</label>
+          <input type="color" name="primary_color" class="input" value="#2563eb" style="height:36px; padding:2px 6px;" />
+        </div>
+      </div>
+      <div class="form-row">
+        <label>Upload Logo Image (PNG/JPG/SVG, max 500 KB)</label>
+        <input type="file" id="nt-logo-file" accept="image/*" class="input" />
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Create School Tenant</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById('nt-logo-file').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      document.getElementById('nt-logo-url').value = await readImageAsDataUrl(file);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('new-tenant-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const res = await api('/api/tenants', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: fd.get('name'),
+          slug: fd.get('slug'),
+          academic_year: fd.get('academic_year'),
+          currency_symbol: fd.get('currency_symbol'),
+          address: fd.get('address'),
+          phone: fd.get('phone'),
+          email: fd.get('email'),
+          logo_url: fd.get('logo_url'),
+          primary_color: fd.get('primary_color'),
+        }),
+      });
+      closeModal();
+      state.activeTenantId = res.tenant.id;
+      state.activeTenantSlug = res.tenant.slug;
+      localStorage.setItem(`schooldesk_tenant_${window.location.host}`, String(res.tenant.id));
+      clearFeeLookup();
+      await loadTenants();
+      await loadSettings();
+      await switchView(state.activeView);
+      toast(`Switched to new tenant: ${res.tenant.name}`, 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
 }
 
 /* ================= DASHBOARD ================= */
@@ -1204,15 +1438,33 @@ window.openReceiptModal = function (paymentId) {
     state.lookupResult?.payments?.find((x) => x.id === paymentId);
   if (!p) return;
 
+  const s = state.settings;
+  const receiptContact = [
+    s.school_phone ? `Tel: ${esc(s.school_phone)}` : '',
+    s.school_email ? esc(s.school_email) : '',
+    s.school_website ? esc(s.school_website) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   openModal(
     `Fee Receipt — ${p.receipt_no}`,
     `<div style="border:1px solid var(--border); border-radius:10px; padding:18px;">
-      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:14px;">
-        <div>
-          <strong style="font-size:17px;">${esc(state.settings.school_name)}</strong>
-          <div class="muted">Academic Year: ${esc(state.settings.academic_year)}</div>
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:14px;">
+        <div style="display:flex; align-items:flex-start; gap:12px;">
+          ${
+            s.logo_url
+              ? `<img src="${esc(s.logo_url)}" alt="${esc(s.school_name)}" style="width:48px;height:48px;border-radius:10px;object-fit:cover;border:1px solid var(--border);flex-shrink:0;" />`
+              : ''
+          }
+          <div>
+            <strong style="font-size:17px;">${esc(s.school_name)}</strong>
+            <div class="muted">Academic Year: ${esc(s.academic_year)}</div>
+            ${s.school_address ? `<div class="muted">${esc(s.school_address)}</div>` : ''}
+            ${receiptContact ? `<div class="muted">${receiptContact}</div>` : ''}
+          </div>
         </div>
-        <div style="text-align:right;">
+        <div style="text-align:right; flex-shrink:0;">
           <div><strong>OFFICIAL FEE RECEIPT</strong></div>
           <code>${esc(p.receipt_no)}</code>
         </div>
@@ -1438,6 +1690,7 @@ window.openQuickEmailForStudent = async function (admissionId) {
 /* ================= REPORTS ================= */
 function getReportQueryString() {
   const q = new URLSearchParams();
+  if (state.activeTenantSlug) q.set('tenant', state.activeTenantSlug);
   const from = document.getElementById('rep-from').value;
   const to = document.getElementById('rep-to').value;
   const grade = document.getElementById('rep-grade').value;
@@ -1690,6 +1943,19 @@ async function loadSettingsView() {
   document.getElementById('set-academic-year').value = s.academic_year;
   document.getElementById('set-currency').value = s.currency_symbol;
   document.getElementById('set-country-code').value = s.whatsapp_default_country_code;
+  document.getElementById('set-school-address').value = s.school_address || '';
+  document.getElementById('set-school-phone').value = s.school_phone || '';
+  document.getElementById('set-school-email').value = s.school_email || '';
+  document.getElementById('set-school-website').value = s.school_website || '';
+  document.getElementById('set-primary-color').value = s.primary_color || '#2563eb';
+  document.getElementById('set-logo-url').value = s.logo_url || '';
+  const logoPreview = document.getElementById('set-logo-preview');
+  if (s.logo_url) {
+    logoPreview.src = s.logo_url;
+    logoPreview.style.display = 'block';
+  } else {
+    logoPreview.style.display = 'none';
+  }
   document.getElementById('set-wa-mode').value = s.whatsapp_mode;
   document.getElementById('set-wa-phone-id').value = s.whatsapp_phone_number_id;
   document.getElementById('set-wa-version').value = s.whatsapp_api_version;
@@ -1720,6 +1986,46 @@ function bindEvents() {
   document.getElementById('modal-close-btn').addEventListener('click', closeModal);
   document.getElementById('modal-backdrop').addEventListener('click', (e) => {
     if (e.target.id === 'modal-backdrop') closeModal();
+  });
+
+  document.getElementById('tenant-switcher').addEventListener('change', async (e) => {
+    const id = Number(e.target.value);
+    const chosen = state.tenants.find((t) => t.id === id);
+    if (!chosen) return;
+    state.activeTenantId = chosen.id;
+    state.activeTenantSlug = chosen.slug;
+    localStorage.setItem(`schooldesk_tenant_${window.location.host}`, String(chosen.id));
+    clearFeeLookup();
+    await loadSettings();
+    await switchView(state.activeView);
+    toast(`Switched school tenant to ${chosen.name}`, 'success');
+  });
+
+  document.getElementById('new-tenant-btn').addEventListener('click', openNewTenantModal);
+
+  document.getElementById('set-logo-url').addEventListener('input', (e) => {
+    const val = e.target.value.trim();
+    const preview = document.getElementById('set-logo-preview');
+    if (val) {
+      preview.src = val;
+      preview.style.display = 'block';
+    } else {
+      preview.style.display = 'none';
+    }
+  });
+
+  document.getElementById('set-logo-file').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await readImageAsDataUrl(file);
+      document.getElementById('set-logo-url').value = dataUrl;
+      const preview = document.getElementById('set-logo-preview');
+      preview.src = dataUrl;
+      preview.style.display = 'block';
+    } catch (err) {
+      toast(err.message, 'error');
+    }
   });
 
   document.getElementById('quick-admission-btn').addEventListener('click', openNewAdmissionModal);
@@ -1826,11 +2132,13 @@ function bindEvents() {
     const student = adm ? adm.student_name : 'your ward';
     const grade = adm ? adm.grade : '';
     const school = state.settings.school_name;
+    const sig = schoolSignatureText();
     const templates = {
-      fee_reminder: `Dear ${parent}, this is a gentle reminder regarding pending school fees for ${student}${grade ? ` (${grade})` : ''} at ${school}. Please clear the dues at your earliest convenience.`,
-      admission_docs: `Dear ${parent}, kindly submit the pending admission documents for ${student} at the ${school} office.`,
-      ptm: `Dear ${parent}, you are invited to the Parent-Teacher Meeting for ${student}${grade ? ` (${grade})` : ''} this Saturday at 10:00 AM at ${school}.`,
-      holiday: `Dear ${parent}, please note that ${school} will remain closed tomorrow on account of a public holiday.`,
+      fee_reminder: `Dear ${parent}, this is a gentle reminder regarding pending school fees for ${student}${grade ? ` (${grade})` : ''}. Please clear the dues at your earliest convenience.\n\n${sig}`,
+      admission_docs: `Dear ${parent}, kindly submit the pending admission documents for ${student} at our school office.\n\n${sig}`,
+      ptm: `Dear ${parent}, you are invited to the Parent-Teacher Meeting for ${student}${grade ? ` (${grade})` : ''} this Saturday at 10:00 AM.\n\n${sig}`,
+      holiday: `Dear ${parent}, please note that ${school} will remain closed tomorrow on account of a public holiday.\n\n${sig}`,
+      school_address: `Dear ${parent}, here are our school campus & contact details:\n\n${sig}`,
     };
     if (templates[e.target.value]) {
       document.getElementById('wa-message-body').value = templates[e.target.value];
@@ -1908,22 +2216,27 @@ function bindEvents() {
     const student = adm ? adm.student_name : 'your ward';
     const grade = adm ? adm.grade : '';
     const school = state.settings.school_name;
+    const sig = schoolSignatureText();
     const templates = {
       fee_reminder: {
         subject: `Fee Payment Reminder — ${student}`,
-        body: `Dear ${parent},\n\nThis is a gentle reminder regarding pending school fees for ${student}${grade ? ` (${grade})` : ''} at ${school}. Please clear the dues at your earliest convenience.\n\nRegards,\n${school}`,
+        body: `Dear ${parent},\n\nThis is a gentle reminder regarding pending school fees for ${student}${grade ? ` (${grade})` : ''}. Please clear the dues at your earliest convenience.\n\n${sig}`,
       },
       admission_docs: {
         subject: `Admission Documents Reminder — ${student}`,
-        body: `Dear ${parent},\n\nKindly submit the pending admission documents for ${student} at the ${school} office.\n\nRegards,\n${school}`,
+        body: `Dear ${parent},\n\nKindly submit the pending admission documents for ${student} at our school office.\n\n${sig}`,
       },
       ptm: {
         subject: `Parent-Teacher Meeting Notice — ${student}`,
-        body: `Dear ${parent},\n\nYou are invited to the Parent-Teacher Meeting for ${student}${grade ? ` (${grade})` : ''} this Saturday at 10:00 AM at ${school}.\n\nRegards,\n${school}`,
+        body: `Dear ${parent},\n\nYou are invited to the Parent-Teacher Meeting for ${student}${grade ? ` (${grade})` : ''} this Saturday at 10:00 AM.\n\n${sig}`,
       },
       holiday: {
         subject: `School Holiday Notice — ${school}`,
-        body: `Dear ${parent},\n\nPlease note that ${school} will remain closed tomorrow on account of a public holiday.\n\nRegards,\n${school}`,
+        body: `Dear ${parent},\n\nPlease note that ${school} will remain closed tomorrow on account of a public holiday.\n\n${sig}`,
+      },
+      school_address: {
+        subject: `School Address & Contact Details — ${school}`,
+        body: `Dear ${parent},\n\nPlease find our school campus address and contact details below:\n\n${sig}`,
       },
     };
     const tpl = templates[e.target.value];
@@ -2035,6 +2348,12 @@ function bindEvents() {
           school_name: document.getElementById('set-school-name').value,
           academic_year: document.getElementById('set-academic-year').value,
           currency_symbol: document.getElementById('set-currency').value,
+          school_address: document.getElementById('set-school-address').value,
+          school_phone: document.getElementById('set-school-phone').value,
+          school_email: document.getElementById('set-school-email').value,
+          school_website: document.getElementById('set-school-website').value,
+          primary_color: document.getElementById('set-primary-color').value,
+          logo_url: document.getElementById('set-logo-url').value,
           whatsapp_default_country_code: document.getElementById('set-country-code').value,
           whatsapp_mode: document.getElementById('set-wa-mode').value,
           whatsapp_phone_number_id: document.getElementById('set-wa-phone-id').value,
@@ -2049,6 +2368,7 @@ function bindEvents() {
           smtp_pass: document.getElementById('set-smtp-pass').value,
         }),
       });
+      await loadTenants();
       await loadSettings();
       toast('Settings saved', 'success');
     } catch (err) {
@@ -2125,6 +2445,7 @@ function bindEvents() {
 async function init() {
   populateGradeSelects();
   bindEvents();
+  await loadTenants();
   await loadSettings();
   await switchView('dashboard');
 }

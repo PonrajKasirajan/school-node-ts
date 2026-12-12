@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
+import { resolveTenant } from './db.ts';
 import { Router, readJsonBody, sendJson, serveStatic } from './http.ts';
 import { registerApiRoutes } from './routes/api.ts';
 
@@ -28,6 +29,17 @@ export function createApp(db: DatabaseSync): {
           return;
         }
 
+        const tenant = resolveTenant(db, {
+          tenantIdHeader: req.headers['x-tenant-id']
+            ? String(req.headers['x-tenant-id'])
+            : undefined,
+          tenantSlugHeader: req.headers['x-tenant-slug']
+            ? String(req.headers['x-tenant-slug'])
+            : undefined,
+          queryTenant: url.searchParams.get('tenant') || undefined,
+          hostHeader: host,
+        });
+
         const needsBody = method === 'POST' || method === 'PUT' || method === 'PATCH';
         const body = needsBody ? await readJsonBody(req) : {};
 
@@ -37,6 +49,7 @@ export function createApp(db: DatabaseSync): {
           url,
           params: matched.params,
           body,
+          tenant,
         });
         return;
       }

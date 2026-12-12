@@ -2,12 +2,14 @@ import { DatabaseSync } from 'node:sqlite';
 import type { ReportFilter } from '../types.ts';
 
 function buildDateGradeWhere(
+  tenantCol: string,
+  tenantId: number,
   dateCol: string,
   gradeCol: string | null,
   filter: ReportFilter
-): { where: string; params: string[] } {
-  const clauses: string[] = [];
-  const params: string[] = [];
+): { where: string; params: Array<string | number> } {
+  const clauses: string[] = [`${tenantCol} = ?`];
+  const params: Array<string | number> = [tenantId];
 
   if (filter.from) {
     clauses.push(`substr(${dateCol}, 1, 10) >= ?`);
@@ -23,13 +25,17 @@ function buildDateGradeWhere(
   }
 
   return {
-    where: clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '',
+    where: `WHERE ${clauses.join(' AND ')}`,
     params,
   };
 }
 
-export function getExecutiveSummary(db: DatabaseSync, filter: ReportFilter = {}) {
-  const admFilter = buildDateGradeWhere('applied_at', 'grade', filter);
+export function getExecutiveSummary(
+  db: DatabaseSync,
+  tenantId: number,
+  filter: ReportFilter = {}
+) {
+  const admFilter = buildDateGradeWhere('tenant_id', tenantId, 'applied_at', 'grade', filter);
   const admRows = db
     .prepare(`SELECT status, COUNT(*) AS count FROM admissions ${admFilter.where} GROUP BY status`)
     .all(...admFilter.params) as Array<{ status: string; count: number }>;
@@ -51,7 +57,7 @@ export function getExecutiveSummary(db: DatabaseSync, filter: ReportFilter = {})
       ? Number(((admissionCounts.enrolled / admissionCounts.total) * 100).toFixed(1))
       : 0;
 
-  const invFilter = buildDateGradeWhere('i.created_at', 'a.grade', filter);
+  const invFilter = buildDateGradeWhere('i.tenant_id', tenantId, 'i.created_at', 'a.grade', filter);
   const feeSummary = db
     .prepare(
       `SELECT
@@ -63,7 +69,7 @@ export function getExecutiveSummary(db: DatabaseSync, filter: ReportFilter = {})
          COALESCE(SUM(CASE WHEN i.status = 'overdue' THEN 1 ELSE 0 END), 0) AS overdue_count,
          COALESCE(SUM(CASE WHEN i.status = 'overdue' THEN MAX(0, i.total_amount - i.discount_amount - i.paid_amount) ELSE 0 END), 0) AS overdue_amount
        FROM fee_invoices i
-       JOIN admissions a ON a.id = i.admission_id
+       JOIN admissions a ON a.id = i.admission_id AND a.tenant_id = i.tenant_id
        ${invFilter.where}`
     )
     .get(...invFilter.params) as {
@@ -81,12 +87,12 @@ export function getExecutiveSummary(db: DatabaseSync, filter: ReportFilter = {})
       ? Number(((feeSummary.total_collected / feeSummary.net_billed) * 100).toFixed(1))
       : 0;
 
-  const waFilter = buildDateGradeWhere('w.sent_at', 'a.grade', filter);
+  const waFilter = buildDateGradeWhere('w.tenant_id', tenantId, 'w.sent_at', 'a.grade', filter);
   const waRows = db
     .prepare(
       `SELECT w.status, COUNT(*) AS count
        FROM whatsapp_messages w
-       LEFT JOIN admissions a ON a.id = w.admission_id
+       LEFT JOIN admissions a ON a.id = w.admission_id AND a.tenant_id = w.tenant_id
        ${waFilter.where}
        GROUP BY w.status`
     )
@@ -99,12 +105,12 @@ export function getExecutiveSummary(db: DatabaseSync, filter: ReportFilter = {})
     else waSummary.delivered_or_sent += r.count;
   }
 
-  const emailFilter = buildDateGradeWhere('e.sent_at', 'a.grade', filter);
+  const emailFilter = buildDateGradeWhere('e.tenant_id', tenantId, 'e.sent_at', 'a.grade', filter);
   const emailRows = db
     .prepare(
       `SELECT e.status, COUNT(*) AS count
        FROM email_messages e
-       LEFT JOIN admissions a ON a.id = e.admission_id
+       LEFT JOIN admissions a ON a.id = e.admission_id AND a.tenant_id = e.tenant_id
        ${emailFilter.where}
        GROUP BY e.status`
     )
@@ -117,6 +123,13 @@ export function getExecutiveSummary(db: DatabaseSync, filter: ReportFilter = {})
     else emailSummary.delivered_or_sent += r.count;
   }
 
+  const gradeParams: Array<string | number> = [tenantId];
+  let gradeWhere = 'WHERE a.tenant_id = ?';
+  if (filter.grade) {
+    gradeWhere += ' AND a.grade = ?';
+    gradeParams.push(filter.grade);
+  }
+
   const gradeBreakdown = db
     .prepare(
       `SELECT
@@ -127,12 +140,12 @@ export function getExecutiveSummary(db: DatabaseSync, filter: ReportFilter = {})
          COALESCE(SUM(i.paid_amount), 0) AS total_collected,
          COALESCE(SUM(MAX(0, i.total_amount - i.discount_amount - i.paid_amount)), 0) AS total_pending
        FROM admissions a
-       LEFT JOIN fee_invoices i ON i.admission_id = a.id
-       ${filter.grade ? 'WHERE a.grade = ?' : ''}
+       LEFT JOIN fee_invoices i ON i.admission_id = a.id AND i.tenant_id = a.tenant_id
+       ${gradeWhere}
        GROUP BY a.grade
        ORDER BY a.grade ASC`
     )
-    .all(...(filter.grade ? [filter.grade] : [])) as Array<{
+    .all(...gradeParams) as Array<{
     grade: string;
     total_students: number;
     enrolled_students: number;
@@ -156,13 +169,13 @@ export function getExecutiveSummary(db: DatabaseSync, filter: ReportFilter = {})
   };
 }
 
-export function getAdmissionsReport(db: DatabaseSync, filter: ReportFilter = {}) {
-  const { where, params } = buildDateGradeWhere('applied_at', 'grade', filter);
-  const extraClause = filter.status
-    ? where
-      ? `${where} AND status = ?`
-      : 'WHERE status = ?'
-    : where;
+export function getAdmissionsReport(
+  db: DatabaseSync,
+  tenantId: number,
+  filter: ReportFilter = {}
+) {
+  const { where, params } = buildDateGradeWhere('tenant_id', tenantId, 'applied_at', 'grade', filter);
+  const extraClause = filter.status ? `${where} AND status = ?` : where;
   const fullParams = filter.status ? [...params, filter.status] : params;
 
   const rows = db
@@ -189,26 +202,30 @@ export function getAdmissionsReport(db: DatabaseSync, filter: ReportFilter = {})
   return { by_status: byStatus, by_grade: byGrade, records: rows };
 }
 
-export function getFeesReport(db: DatabaseSync, filter: ReportFilter = {}) {
-  const invFilter = buildDateGradeWhere('i.created_at', 'a.grade', filter);
+export function getFeesReport(
+  db: DatabaseSync,
+  tenantId: number,
+  filter: ReportFilter = {}
+) {
+  const invFilter = buildDateGradeWhere('i.tenant_id', tenantId, 'i.created_at', 'a.grade', filter);
   const invoices = db
     .prepare(
       `SELECT i.*, a.student_name, a.application_no, a.grade, a.parent_name, a.whatsapp_number,
               MAX(0, i.total_amount - i.discount_amount - i.paid_amount) AS balance_amount
        FROM fee_invoices i
-       JOIN admissions a ON a.id = i.admission_id
+       JOIN admissions a ON a.id = i.admission_id AND a.tenant_id = i.tenant_id
        ${invFilter.where}
        ORDER BY i.created_at DESC, i.id DESC`
     )
     .all(...invFilter.params);
 
-  const payFilter = buildDateGradeWhere('p.paid_at', 'a.grade', filter);
+  const payFilter = buildDateGradeWhere('p.tenant_id', tenantId, 'p.paid_at', 'a.grade', filter);
   const payments = db
     .prepare(
-      `SELECT p.*, a.student_name, a.grade, i.invoice_no, i.title AS invoice_title
+      `SELECT p.*, a.student_name, a.application_no, a.grade, i.invoice_no, i.title AS invoice_title
        FROM fee_payments p
-       JOIN admissions a ON a.id = p.admission_id
-       JOIN fee_invoices i ON i.id = p.invoice_id
+       JOIN admissions a ON a.id = p.admission_id AND a.tenant_id = p.tenant_id
+       JOIN fee_invoices i ON i.id = p.invoice_id AND i.tenant_id = p.tenant_id
        ${payFilter.where}
        ORDER BY p.paid_at DESC, p.id DESC`
     )
@@ -218,7 +235,7 @@ export function getFeesReport(db: DatabaseSync, filter: ReportFilter = {}) {
     .prepare(
       `SELECT p.payment_method, COUNT(*) AS transactions, COALESCE(SUM(p.amount), 0) AS total_amount
        FROM fee_payments p
-       JOIN admissions a ON a.id = p.admission_id
+       JOIN admissions a ON a.id = p.admission_id AND a.tenant_id = p.tenant_id
        ${payFilter.where}
        GROUP BY p.payment_method
        ORDER BY total_amount DESC`
@@ -233,7 +250,7 @@ export function getFeesReport(db: DatabaseSync, filter: ReportFilter = {}) {
               COALESCE(SUM(i.paid_amount), 0) AS collected,
               COALESCE(SUM(MAX(0, i.total_amount - i.discount_amount - i.paid_amount)), 0) AS pending
        FROM fee_invoices i
-       JOIN admissions a ON a.id = i.admission_id
+       JOIN admissions a ON a.id = i.admission_id AND a.tenant_id = i.tenant_id
        ${invFilter.where}
        GROUP BY a.grade
        ORDER BY a.grade ASC`
@@ -248,9 +265,16 @@ export function getFeesReport(db: DatabaseSync, filter: ReportFilter = {}) {
   };
 }
 
-export function getDefaultersReport(db: DatabaseSync, filter: ReportFilter = {}) {
-  const clauses = ['(i.total_amount - i.discount_amount - i.paid_amount) > 0'];
-  const params: string[] = [];
+export function getDefaultersReport(
+  db: DatabaseSync,
+  tenantId: number,
+  filter: ReportFilter = {}
+) {
+  const clauses = [
+    'a.tenant_id = ?',
+    '(i.total_amount - i.discount_amount - i.paid_amount) > 0',
+  ];
+  const params: Array<string | number> = [tenantId];
 
   if (filter.grade) {
     clauses.push('a.grade = ?');
@@ -283,10 +307,10 @@ export function getDefaultersReport(db: DatabaseSync, filter: ReportFilter = {})
          (
            SELECT MAX(w.sent_at)
            FROM whatsapp_messages w
-           WHERE w.admission_id = a.id AND w.category = 'fee_reminder'
+           WHERE w.tenant_id = a.tenant_id AND w.admission_id = a.id AND w.category = 'fee_reminder'
          ) AS last_reminder_at
        FROM admissions a
-       JOIN fee_invoices i ON i.admission_id = a.id
+       JOIN fee_invoices i ON i.admission_id = a.id AND i.tenant_id = a.tenant_id
        WHERE ${clauses.join(' AND ')}
        GROUP BY a.id
        ORDER BY balance_due DESC, earliest_due_date ASC`
@@ -303,14 +327,18 @@ export function getDefaultersReport(db: DatabaseSync, filter: ReportFilter = {})
   };
 }
 
-export function getWhatsAppReport(db: DatabaseSync, filter: ReportFilter = {}) {
-  const { where, params } = buildDateGradeWhere('w.sent_at', 'a.grade', filter);
+export function getWhatsAppReport(
+  db: DatabaseSync,
+  tenantId: number,
+  filter: ReportFilter = {}
+) {
+  const { where, params } = buildDateGradeWhere('w.tenant_id', tenantId, 'w.sent_at', 'a.grade', filter);
 
   const byCategory = db
     .prepare(
       `SELECT w.category, COUNT(*) AS count
        FROM whatsapp_messages w
-       LEFT JOIN admissions a ON a.id = w.admission_id
+       LEFT JOIN admissions a ON a.id = w.admission_id AND a.tenant_id = w.tenant_id
        ${where}
        GROUP BY w.category
        ORDER BY count DESC`
@@ -321,7 +349,7 @@ export function getWhatsAppReport(db: DatabaseSync, filter: ReportFilter = {}) {
     .prepare(
       `SELECT w.status, COUNT(*) AS count
        FROM whatsapp_messages w
-       LEFT JOIN admissions a ON a.id = w.admission_id
+       LEFT JOIN admissions a ON a.id = w.admission_id AND a.tenant_id = w.tenant_id
        ${where}
        GROUP BY w.status`
     )
@@ -331,7 +359,7 @@ export function getWhatsAppReport(db: DatabaseSync, filter: ReportFilter = {}) {
     .prepare(
       `SELECT w.*, a.student_name, a.grade, a.application_no
        FROM whatsapp_messages w
-       LEFT JOIN admissions a ON a.id = w.admission_id
+       LEFT JOIN admissions a ON a.id = w.admission_id AND a.tenant_id = w.tenant_id
        ${where}
        ORDER BY w.sent_at DESC, w.id DESC`
     )
@@ -344,14 +372,18 @@ export function getWhatsAppReport(db: DatabaseSync, filter: ReportFilter = {}) {
   };
 }
 
-export function getEmailReport(db: DatabaseSync, filter: ReportFilter = {}) {
-  const { where, params } = buildDateGradeWhere('e.sent_at', 'a.grade', filter);
+export function getEmailReport(
+  db: DatabaseSync,
+  tenantId: number,
+  filter: ReportFilter = {}
+) {
+  const { where, params } = buildDateGradeWhere('e.tenant_id', tenantId, 'e.sent_at', 'a.grade', filter);
 
   const byCategory = db
     .prepare(
       `SELECT e.category, COUNT(*) AS count
        FROM email_messages e
-       LEFT JOIN admissions a ON a.id = e.admission_id
+       LEFT JOIN admissions a ON a.id = e.admission_id AND a.tenant_id = e.tenant_id
        ${where}
        GROUP BY e.category
        ORDER BY count DESC`
@@ -362,7 +394,7 @@ export function getEmailReport(db: DatabaseSync, filter: ReportFilter = {}) {
     .prepare(
       `SELECT e.status, COUNT(*) AS count
        FROM email_messages e
-       LEFT JOIN admissions a ON a.id = e.admission_id
+       LEFT JOIN admissions a ON a.id = e.admission_id AND a.tenant_id = e.tenant_id
        ${where}
        GROUP BY e.status`
     )
@@ -372,7 +404,7 @@ export function getEmailReport(db: DatabaseSync, filter: ReportFilter = {}) {
     .prepare(
       `SELECT e.*, a.student_name, a.grade, a.application_no
        FROM email_messages e
-       LEFT JOIN admissions a ON a.id = e.admission_id
+       LEFT JOIN admissions a ON a.id = e.admission_id AND a.tenant_id = e.tenant_id
        ${where}
        ORDER BY e.sent_at DESC, e.id DESC`
     )
@@ -387,11 +419,12 @@ export function getEmailReport(db: DatabaseSync, filter: ReportFilter = {}) {
 
 export function exportReportCsv(
   db: DatabaseSync,
+  tenantId: number,
   reportType: string,
   filter: ReportFilter = {}
 ): { filename: string; csv: string } {
   if (reportType === 'admissions') {
-    const data = getAdmissionsReport(db, filter);
+    const data = getAdmissionsReport(db, tenantId, filter);
     const headers = [
       'Application No',
       'Student Name',
@@ -420,7 +453,7 @@ export function exportReportCsv(
   }
 
   if (reportType === 'fees' || reportType === 'invoices') {
-    const data = getFeesReport(db, filter);
+    const data = getFeesReport(db, tenantId, filter);
     const headers = [
       'Invoice No',
       'Student Name',
@@ -451,7 +484,7 @@ export function exportReportCsv(
   }
 
   if (reportType === 'payments') {
-    const data = getFeesReport(db, filter);
+    const data = getFeesReport(db, tenantId, filter);
     const headers = [
       'Receipt No',
       'Invoice No',
@@ -478,7 +511,7 @@ export function exportReportCsv(
   }
 
   if (reportType === 'defaulters') {
-    const data = getDefaultersReport(db, filter);
+    const data = getDefaultersReport(db, tenantId, filter);
     const headers = [
       'Application No',
       'Student Name',
@@ -511,7 +544,7 @@ export function exportReportCsv(
   }
 
   if (reportType === 'whatsapp') {
-    const data = getWhatsAppReport(db, filter);
+    const data = getWhatsAppReport(db, tenantId, filter);
     const headers = [
       'ID',
       'Sent At',
@@ -540,7 +573,7 @@ export function exportReportCsv(
   }
 
   if (reportType === 'email') {
-    const data = getEmailReport(db, filter);
+    const data = getEmailReport(db, tenantId, filter);
     const headers = [
       'ID',
       'Sent At',

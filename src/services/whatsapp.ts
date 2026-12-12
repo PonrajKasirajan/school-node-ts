@@ -27,11 +27,27 @@ export function buildWaMeLink(phoneDigits: string, message: string): string {
   return phoneDigits ? `https://wa.me/${phoneDigits}?text=${encoded}` : '';
 }
 
+export function formatSchoolSignature(settings: SchoolSettings): string {
+  const lines = [settings.school_name];
+  if (settings.school_address) {
+    lines.push(settings.school_address);
+  }
+  const contactParts: string[] = [];
+  if (settings.school_phone) contactParts.push(`Tel: ${settings.school_phone}`);
+  if (settings.school_email) contactParts.push(settings.school_email);
+  if (settings.school_website) contactParts.push(settings.school_website);
+  if (contactParts.length > 0) {
+    lines.push(contactParts.join(' | '));
+  }
+  return lines.join('\n');
+}
+
 export async function sendWhatsAppMessage(
   db: DatabaseSync,
+  tenantId: number,
   input: SendWhatsAppInput
 ): Promise<WhatsAppMessage> {
-  const settings = getSettings(db);
+  const settings = getSettings(db, tenantId);
   const normalizedPhone = normalizeWhatsAppPhone(
     input.recipient_phone,
     settings.whatsapp_default_country_code
@@ -67,12 +83,13 @@ export async function sendWhatsAppMessage(
 
   const stmt = db.prepare(`
     INSERT INTO whatsapp_messages (
-      admission_id, recipient_name, recipient_phone, category, template_name,
+      tenant_id, admission_id, recipient_name, recipient_phone, category, template_name,
       message_body, provider, status, external_message_id, error_message, wa_me_link, sent_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const info = stmt.run(
+    tenantId,
     input.admission_id ?? null,
     input.recipient_name,
     normalizedPhone,
@@ -87,7 +104,7 @@ export async function sendWhatsAppMessage(
     now
   );
 
-  return getWhatsAppMessageById(db, Number(info.lastInsertRowid))!;
+  return getWhatsAppMessageById(db, tenantId, Number(info.lastInsertRowid))!;
 }
 
 async function sendViaMetaCloudApi(
@@ -159,25 +176,27 @@ async function sendViaMetaCloudApi(
 
 export function getWhatsAppMessageById(
   db: DatabaseSync,
+  tenantId: number,
   id: number
 ): WhatsAppMessage | null {
   const row = db
     .prepare(
       `SELECT w.*, a.student_name, a.grade
        FROM whatsapp_messages w
-       LEFT JOIN admissions a ON a.id = w.admission_id
-       WHERE w.id = ?`
+       LEFT JOIN admissions a ON a.id = w.admission_id AND a.tenant_id = w.tenant_id
+       WHERE w.id = ? AND w.tenant_id = ?`
     )
-    .get(id) as WhatsAppMessage | undefined;
+    .get(id, tenantId) as WhatsAppMessage | undefined;
   return row ?? null;
 }
 
 export function listWhatsAppMessages(
   db: DatabaseSync,
+  tenantId: number,
   filters: { category?: string; status?: string; admission_id?: number; search?: string } = {}
 ): WhatsAppMessage[] {
-  const clauses: string[] = [];
-  const params: Array<string | number> = [];
+  const clauses: string[] = ['w.tenant_id = ?'];
+  const params: Array<string | number> = [tenantId];
 
   if (filters.category) {
     clauses.push('w.category = ?');
@@ -199,12 +218,12 @@ export function listWhatsAppMessages(
     params.push(term, term, term, term);
   }
 
-  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const where = `WHERE ${clauses.join(' AND ')}`;
   return db
     .prepare(
       `SELECT w.*, a.student_name, a.grade
        FROM whatsapp_messages w
-       LEFT JOIN admissions a ON a.id = w.admission_id
+       LEFT JOIN admissions a ON a.id = w.admission_id AND a.tenant_id = w.tenant_id
        ${where}
        ORDER BY w.sent_at DESC, w.id DESC`
     )
@@ -221,6 +240,7 @@ export interface BulkBroadcastInput {
 
 export async function sendBulkWhatsApp(
   db: DatabaseSync,
+  tenantId: number,
   input: BulkBroadcastInput
 ): Promise<{
   total: number;
@@ -235,32 +255,36 @@ export async function sendBulkWhatsApp(
   let recipients: Admission[] = [];
   if (input.target === 'all_enrolled') {
     recipients = db
-      .prepare(`SELECT * FROM admissions WHERE status = 'enrolled' ORDER BY grade, student_name`)
-      .all() as unknown as Admission[];
+      .prepare(
+        `SELECT * FROM admissions WHERE tenant_id = ? AND status = 'enrolled' ORDER BY grade, student_name`
+      )
+      .all(tenantId) as unknown as Admission[];
   } else if (input.target === 'all_admissions') {
     recipients = db
-      .prepare(`SELECT * FROM admissions WHERE status != 'rejected' ORDER BY grade, student_name`)
-      .all() as unknown as Admission[];
+      .prepare(
+        `SELECT * FROM admissions WHERE tenant_id = ? AND status != 'rejected' ORDER BY grade, student_name`
+      )
+      .all(tenantId) as unknown as Admission[];
   } else if (input.target === 'grade') {
     if (!input.grade) throw new Error('Grade is required for grade broadcast');
     recipients = db
       .prepare(
-        `SELECT * FROM admissions WHERE grade = ? AND status != 'rejected' ORDER BY student_name`
+        `SELECT * FROM admissions WHERE tenant_id = ? AND grade = ? AND status != 'rejected' ORDER BY student_name`
       )
-      .all(input.grade) as unknown as Admission[];
+      .all(tenantId, input.grade) as unknown as Admission[];
   } else if (input.target === 'fee_defaulters') {
     recipients = db
       .prepare(
         `SELECT DISTINCT a.*
          FROM admissions a
-         JOIN fee_invoices i ON i.admission_id = a.id
-         WHERE (i.total_amount - i.discount_amount - i.paid_amount) > 0
+         JOIN fee_invoices i ON i.admission_id = a.id AND i.tenant_id = a.tenant_id
+         WHERE a.tenant_id = ? AND (i.total_amount - i.discount_amount - i.paid_amount) > 0
          ORDER BY a.grade, a.student_name`
       )
-      .all() as unknown as Admission[];
+      .all(tenantId) as unknown as Admission[];
   }
 
-  const settings = getSettings(db);
+  const settings = getSettings(db, tenantId);
   const messages: WhatsAppMessage[] = [];
   let sent = 0;
   let failed = 0;
@@ -272,8 +296,12 @@ export async function sendBulkWhatsApp(
       grade: adm.grade,
       application_no: adm.application_no,
       school_name: settings.school_name,
+      school_address: settings.school_address,
+      school_phone: settings.school_phone,
+      school_email: settings.school_email,
+      school_website: settings.school_website,
     });
-    const msg = await sendWhatsAppMessage(db, {
+    const msg = await sendWhatsAppMessage(db, tenantId, {
       admission_id: adm.id,
       recipient_name: adm.parent_name,
       recipient_phone: adm.whatsapp_number || adm.parent_phone,
@@ -306,14 +334,15 @@ export function buildAdmissionMessage(
   adm: Admission,
   kind: 'received' | 'status_update'
 ): string {
+  const sig = formatSchoolSignature(settings);
   if (kind === 'received') {
-    return `Dear ${adm.parent_name}, we have received the admission application (${adm.application_no}) for ${adm.student_name} (${adm.grade}) at ${settings.school_name}. Current status: ${adm.status.replace('_', ' ').toUpperCase()}.`;
+    return `Dear ${adm.parent_name}, we have received the admission application (${adm.application_no}) for ${adm.student_name} (${adm.grade}). Current status: ${adm.status.replace('_', ' ').toUpperCase()}.\n\n${sig}`;
   }
   if (adm.status === 'enrolled') {
-    return `Dear ${adm.parent_name}, welcome to ${settings.school_name}! ${adm.student_name} (${adm.application_no}) is now officially ENROLLED in ${adm.grade}.`;
+    return `Dear ${adm.parent_name}, welcome to ${settings.school_name}! ${adm.student_name} (${adm.application_no}) is now officially ENROLLED in ${adm.grade}.\n\n${sig}`;
   }
   if (adm.status === 'approved') {
-    return `Congratulations ${adm.parent_name}! Admission application ${adm.application_no} for ${adm.student_name} (${adm.grade}) at ${settings.school_name} has been APPROVED. Please complete the admission fee to confirm enrollment.`;
+    return `Congratulations ${adm.parent_name}! Admission application ${adm.application_no} for ${adm.student_name} (${adm.grade}) has been APPROVED. Please complete the admission fee to confirm enrollment.\n\n${sig}`;
   }
-  return `Dear ${adm.parent_name}, the admission status for ${adm.student_name} (${adm.application_no}) at ${settings.school_name} is now: ${adm.status.replace('_', ' ').toUpperCase()}.`;
+  return `Dear ${adm.parent_name}, the admission status for ${adm.student_name} (${adm.application_no}) is now: ${adm.status.replace('_', ' ').toUpperCase()}.\n\n${sig}`;
 }

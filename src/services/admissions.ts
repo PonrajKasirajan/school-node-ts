@@ -18,17 +18,17 @@ import {
   sendWhatsAppMessage,
 } from './whatsapp.ts';
 
-function nextApplicationNo(db: DatabaseSync): string {
+function nextApplicationNo(db: DatabaseSync, tenantId: number): string {
   const year = new Date().getFullYear();
   const row = db
-    .prepare('SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM admissions')
-    .get() as { next_id: number };
+    .prepare('SELECT COUNT(*) + 1 AS next_id FROM admissions WHERE tenant_id = ?')
+    .get(tenantId) as { next_id: number };
   let seq = row.next_id;
   while (true) {
     const candidate = `ADM-${year}-${String(seq).padStart(4, '0')}`;
     const exists = db
-      .prepare('SELECT 1 FROM admissions WHERE application_no = ?')
-      .get(candidate);
+      .prepare('SELECT 1 FROM admissions WHERE tenant_id = ? AND application_no = ?')
+      .get(tenantId, candidate);
     if (!exists) return candidate;
     seq++;
   }
@@ -36,10 +36,11 @@ function nextApplicationNo(db: DatabaseSync): string {
 
 export function listAdmissions(
   db: DatabaseSync,
+  tenantId: number,
   filters: { status?: string; grade?: string; search?: string } = {}
 ): Admission[] {
-  const clauses: string[] = [];
-  const params: string[] = [];
+  const clauses: string[] = ['tenant_id = ?'];
+  const params: Array<string | number> = [tenantId];
 
   if (filters.status) {
     clauses.push('status = ?');
@@ -57,21 +58,26 @@ export function listAdmissions(
     params.push(term, term, term, term);
   }
 
-  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const where = `WHERE ${clauses.join(' AND ')}`;
   return db
     .prepare(`SELECT * FROM admissions ${where} ORDER BY applied_at DESC, id DESC`)
     .all(...params) as unknown as Admission[];
 }
 
-export function getAdmissionById(db: DatabaseSync, id: number): Admission | null {
-  const row = db.prepare('SELECT * FROM admissions WHERE id = ?').get(id) as
-    | Admission
-    | undefined;
+export function getAdmissionById(
+  db: DatabaseSync,
+  tenantId: number,
+  id: number
+): Admission | null {
+  const row = db
+    .prepare('SELECT * FROM admissions WHERE id = ? AND tenant_id = ?')
+    .get(id, tenantId) as Admission | undefined;
   return row ?? null;
 }
 
 export async function createAdmission(
   db: DatabaseSync,
+  tenantId: number,
   input: CreateAdmissionInput
 ): Promise<{
   admission: Admission;
@@ -87,28 +93,29 @@ export async function createAdmission(
     throw new Error(`Invalid class/grade "${grade}". Please select from the dropdown list`);
   }
 
-  const settings = getSettings(db);
+  const settings = getSettings(db, tenantId);
   const now = new Date().toISOString();
   const status: AdmissionStatus = input.status ?? 'applied';
   const enrolledAt = status === 'enrolled' ? now : null;
-  const applicationNo = nextApplicationNo(db);
+  const applicationNo = nextApplicationNo(db, tenantId);
   const rawWa = input.whatsapp_number?.trim() || input.parent_phone.trim();
   const normalizedWa = normalizeWhatsAppPhone(rawWa, settings.whatsapp_default_country_code);
 
   const info = db
     .prepare(
       `INSERT INTO admissions (
-        application_no, student_name, dob, gender, grade, parent_name,
+        tenant_id, application_no, student_name, dob, gender, grade, parent_name,
         parent_phone, whatsapp_number, parent_email, address, previous_school,
         status, notes, applied_at, enrolled_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
+      tenantId,
       applicationNo,
       input.student_name.trim(),
       input.dob?.trim() ?? '',
       input.gender?.trim() ?? '',
-      input.grade.trim(),
+      grade,
       input.parent_name.trim(),
       input.parent_phone.trim(),
       normalizedWa,
@@ -122,16 +129,16 @@ export async function createAdmission(
       now
     );
 
-  const admission = getAdmissionById(db, Number(info.lastInsertRowid))!;
+  const admission = getAdmissionById(db, tenantId, Number(info.lastInsertRowid))!;
 
   let generatedInvoices: FeeInvoice[] = [];
   if (input.autoGenerateFees && (status === 'approved' || status === 'enrolled')) {
-    generatedInvoices = generateGradeInvoicesForAdmission(db, admission.id);
+    generatedInvoices = generateGradeInvoicesForAdmission(db, tenantId, admission.id);
   }
 
   let whatsappMessage: WhatsAppMessage | null = null;
   if (input.sendWhatsAppWelcome && normalizedWa) {
-    whatsappMessage = await sendWhatsAppMessage(db, {
+    whatsappMessage = await sendWhatsAppMessage(db, tenantId, {
       admission_id: admission.id,
       recipient_name: admission.parent_name,
       recipient_phone: normalizedWa,
@@ -144,7 +151,7 @@ export async function createAdmission(
   let emailMessage: EmailMessage | null = null;
   if (input.sendEmailWelcome && isValidEmail(admission.parent_email)) {
     const emailContent = buildAdmissionEmail(settings, admission, 'received');
-    emailMessage = await sendEmailMessage(db, {
+    emailMessage = await sendEmailMessage(db, tenantId, {
       admission_id: admission.id,
       recipient_name: admission.parent_name,
       recipient_email: admission.parent_email,
@@ -164,6 +171,7 @@ export async function createAdmission(
 
 export async function updateAdmission(
   db: DatabaseSync,
+  tenantId: number,
   id: number,
   input: UpdateAdmissionInput
 ): Promise<{
@@ -172,12 +180,12 @@ export async function updateAdmission(
   whatsapp_message: WhatsAppMessage | null;
   email_message: EmailMessage | null;
 }> {
-  const existing = getAdmissionById(db, id);
+  const existing = getAdmissionById(db, tenantId, id);
   if (!existing) {
     throw new Error('Admission record not found');
   }
 
-  const settings = getSettings(db);
+  const settings = getSettings(db, tenantId);
   const now = new Date().toISOString();
   const nextStatus = input.status ?? existing.status;
   const enrolledAt =
@@ -203,7 +211,7 @@ export async function updateAdmission(
       student_name = ?, dob = ?, gender = ?, grade = ?, parent_name = ?,
       parent_phone = ?, whatsapp_number = ?, parent_email = ?, address = ?,
       previous_school = ?, status = ?, notes = ?, enrolled_at = ?, updated_at = ?
-     WHERE id = ?`
+     WHERE id = ? AND tenant_id = ?`
   ).run(
     input.student_name?.trim() ?? existing.student_name,
     input.dob?.trim() ?? existing.dob,
@@ -219,22 +227,23 @@ export async function updateAdmission(
     input.notes?.trim() ?? existing.notes,
     enrolledAt,
     now,
-    id
+    id,
+    tenantId
   );
 
-  const updated = getAdmissionById(db, id)!;
+  const updated = getAdmissionById(db, tenantId, id)!;
 
   let generatedInvoices: FeeInvoice[] = [];
   if (
     input.autoGenerateFees &&
     (updated.status === 'approved' || updated.status === 'enrolled')
   ) {
-    generatedInvoices = generateGradeInvoicesForAdmission(db, updated.id);
+    generatedInvoices = generateGradeInvoicesForAdmission(db, tenantId, updated.id);
   }
 
   let whatsappMessage: WhatsAppMessage | null = null;
   if (input.sendWhatsAppStatusUpdate && updated.whatsapp_number) {
-    whatsappMessage = await sendWhatsAppMessage(db, {
+    whatsappMessage = await sendWhatsAppMessage(db, tenantId, {
       admission_id: updated.id,
       recipient_name: updated.parent_name,
       recipient_phone: updated.whatsapp_number,
@@ -247,7 +256,7 @@ export async function updateAdmission(
   let emailMessage: EmailMessage | null = null;
   if (input.sendEmailStatusUpdate && isValidEmail(updated.parent_email)) {
     const emailContent = buildAdmissionEmail(settings, updated, 'status_update');
-    emailMessage = await sendEmailMessage(db, {
+    emailMessage = await sendEmailMessage(db, tenantId, {
       admission_id: updated.id,
       recipient_name: updated.parent_name,
       recipient_email: updated.parent_email,
@@ -265,7 +274,9 @@ export async function updateAdmission(
   };
 }
 
-export function deleteAdmission(db: DatabaseSync, id: number): boolean {
-  const info = db.prepare('DELETE FROM admissions WHERE id = ?').run(id);
+export function deleteAdmission(db: DatabaseSync, tenantId: number, id: number): boolean {
+  const info = db
+    .prepare('DELETE FROM admissions WHERE id = ? AND tenant_id = ?')
+    .run(id, tenantId);
   return info.changes > 0;
 }

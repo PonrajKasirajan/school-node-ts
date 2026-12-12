@@ -11,7 +11,7 @@ import type {
   SendEmailInput,
   WhatsAppCategory,
 } from '../types.ts';
-import { renderTemplateVariables } from './whatsapp.ts';
+import { formatSchoolSignature, renderTemplateVariables } from './whatsapp.ts';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -29,11 +29,66 @@ export function buildMailtoLink(
   return `mailto:${clean}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function buildBrandedEmailHtml(
+  settings: SchoolSettings,
+  subject: string,
+  bodyText: string
+): string {
+  const accent = settings.primary_color || '#2563eb';
+  const logoHtml = settings.logo_url
+    ? `<img src="${escapeHtml(settings.logo_url)}" alt="${escapeHtml(settings.school_name)}" style="width:48px;height:48px;border-radius:10px;object-fit:cover;margin-right:14px;" />`
+    : '';
+  const bodyHtml = escapeHtml(bodyText).replace(/\r?\n/g, '<br />');
+  const addressLine = settings.school_address
+    ? `<div>${escapeHtml(settings.school_address)}</div>`
+    : '';
+  const contactParts = [
+    settings.school_phone ? `Tel: ${escapeHtml(settings.school_phone)}` : '',
+    settings.school_email ? escapeHtml(settings.school_email) : '',
+    settings.school_website ? escapeHtml(settings.school_website) : '',
+  ]
+    .filter(Boolean)
+    .join(' &middot; ');
+
+  return `<!DOCTYPE html>
+<html>
+<body style="margin:0;padding:24px;background:#f4f6fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
+  <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+    <div style="padding:18px 22px;background:${escapeHtml(accent)};color:#ffffff;display:flex;align-items:center;">
+      ${logoHtml}
+      <div>
+        <div style="font-size:18px;font-weight:700;">${escapeHtml(settings.school_name)}</div>
+        <div style="font-size:12px;opacity:0.9;">Academic Year ${escapeHtml(settings.academic_year)}</div>
+      </div>
+    </div>
+    <div style="padding:22px;font-size:14px;line-height:1.6;">
+      <div style="font-weight:600;margin-bottom:12px;color:#334155;">${escapeHtml(subject)}</div>
+      <div>${bodyHtml}</div>
+    </div>
+    <div style="padding:14px 22px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;color:#64748b;">
+      <strong>${escapeHtml(settings.school_name)}</strong>
+      ${addressLine}
+      ${contactParts ? `<div>${contactParts}</div>` : ''}
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
 export async function sendEmailMessage(
   db: DatabaseSync,
+  tenantId: number,
   input: SendEmailInput
 ): Promise<EmailMessage> {
-  const settings = getSettings(db);
+  const settings = getSettings(db, tenantId);
   const recipientEmail = (input.recipient_email ?? '').trim();
   if (!isValidEmail(recipientEmail)) {
     throw new Error('Valid recipient email address is required');
@@ -57,7 +112,8 @@ export async function sendEmailMessage(
   let errorMessage = '';
 
   if (settings.email_mode === 'smtp') {
-    const result = await sendViaSmtp(settings, recipientEmail, subject, bodyText);
+    const htmlBody = buildBrandedEmailHtml(settings, subject, bodyText);
+    const result = await sendViaSmtp(settings, recipientEmail, subject, bodyText, htmlBody);
     status = result.status;
     externalId = result.externalId;
     errorMessage = result.errorMessage;
@@ -70,11 +126,12 @@ export async function sendEmailMessage(
   const info = db
     .prepare(
       `INSERT INTO email_messages (
-        admission_id, recipient_name, recipient_email, category, subject,
+        tenant_id, admission_id, recipient_name, recipient_email, category, subject,
         message_body, provider, status, external_message_id, error_message, mailto_link, sent_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
+      tenantId,
       input.admission_id ?? null,
       input.recipient_name.trim() || 'Parent',
       recipientEmail,
@@ -89,14 +146,15 @@ export async function sendEmailMessage(
       now
     );
 
-  return getEmailMessageById(db, Number(info.lastInsertRowid))!;
+  return getEmailMessageById(db, tenantId, Number(info.lastInsertRowid))!;
 }
 
 async function sendViaSmtp(
   settings: SchoolSettings,
   toEmail: string,
   subject: string,
-  bodyText: string
+  bodyText: string,
+  htmlBody: string
 ): Promise<{
   status: EmailMessageStatus;
   externalId: string;
@@ -129,6 +187,7 @@ async function sendViaSmtp(
       to: toEmail,
       subject,
       body: bodyText,
+      htmlBody,
       messageId,
     });
     return {
@@ -156,6 +215,7 @@ function runSmtpTransaction(opts: {
   to: string;
   subject: string;
   body: string;
+  htmlBody: string;
   messageId: string;
 }): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -258,18 +318,32 @@ function runSmtpTransaction(opts: {
       await sendCommand(`RCPT TO:<${opts.to}>`, [250, 251]);
       await sendCommand('DATA', [354]);
 
-      const safeBody = opts.body.replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..');
-      const headers = [
+      const boundary = `sd_alt_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+      const safeText = opts.body.replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..');
+      const safeHtml = opts.htmlBody.replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..');
+      const payload = [
         `From: "${opts.fromName.replace(/"/g, '')}" <${opts.from}>`,
         `To: <${opts.to}>`,
         `Subject: ${opts.subject.replace(/[\r\n]/g, ' ')}`,
         `Date: ${new Date().toUTCString()}`,
         `Message-ID: ${opts.messageId}`,
         'MIME-Version: 1.0',
+        `Content-Type: multipart/alternative; boundary="${boundary}"`,
+        '',
+        `--${boundary}`,
         'Content-Type: text/plain; charset=UTF-8',
+        '',
+        safeText,
+        '',
+        `--${boundary}`,
+        'Content-Type: text/html; charset=UTF-8',
+        '',
+        safeHtml,
+        '',
+        `--${boundary}--`,
       ].join('\r\n');
 
-      socket.write(`${headers}\r\n\r\n${safeBody}\r\n.\r\n`);
+      socket.write(`${payload}\r\n.\r\n`);
       const dataResp = await readResponse();
       if (dataResp.code !== 250) {
         throw new Error(`SMTP DATA rejected: ${dataResp.lines.join(' ')}`);
@@ -303,25 +377,27 @@ function runSmtpTransaction(opts: {
 
 export function getEmailMessageById(
   db: DatabaseSync,
+  tenantId: number,
   id: number
 ): EmailMessage | null {
   const row = db
     .prepare(
       `SELECT e.*, a.student_name, a.grade
        FROM email_messages e
-       LEFT JOIN admissions a ON a.id = e.admission_id
-       WHERE e.id = ?`
+       LEFT JOIN admissions a ON a.id = e.admission_id AND a.tenant_id = e.tenant_id
+       WHERE e.id = ? AND e.tenant_id = ?`
     )
-    .get(id) as EmailMessage | undefined;
+    .get(id, tenantId) as EmailMessage | undefined;
   return row ?? null;
 }
 
 export function listEmailMessages(
   db: DatabaseSync,
+  tenantId: number,
   filters: { category?: string; status?: string; admission_id?: number; search?: string } = {}
 ): EmailMessage[] {
-  const clauses: string[] = [];
-  const params: Array<string | number> = [];
+  const clauses: string[] = ['e.tenant_id = ?'];
+  const params: Array<string | number> = [tenantId];
 
   if (filters.category) {
     clauses.push('e.category = ?');
@@ -343,12 +419,12 @@ export function listEmailMessages(
     params.push(term, term, term, term, term);
   }
 
-  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const where = `WHERE ${clauses.join(' AND ')}`;
   return db
     .prepare(
       `SELECT e.*, a.student_name, a.grade
        FROM email_messages e
-       LEFT JOIN admissions a ON a.id = e.admission_id
+       LEFT JOIN admissions a ON a.id = e.admission_id AND a.tenant_id = e.tenant_id
        ${where}
        ORDER BY e.sent_at DESC, e.id DESC`
     )
@@ -357,6 +433,7 @@ export function listEmailMessages(
 
 export async function sendBulkEmail(
   db: DatabaseSync,
+  tenantId: number,
   input: {
     target: 'all_enrolled' | 'all_admissions' | 'grade' | 'fee_defaulters';
     grade?: string;
@@ -378,32 +455,36 @@ export async function sendBulkEmail(
   let recipients: Admission[] = [];
   if (input.target === 'all_enrolled') {
     recipients = db
-      .prepare(`SELECT * FROM admissions WHERE status = 'enrolled' ORDER BY grade, student_name`)
-      .all() as unknown as Admission[];
+      .prepare(
+        `SELECT * FROM admissions WHERE tenant_id = ? AND status = 'enrolled' ORDER BY grade, student_name`
+      )
+      .all(tenantId) as unknown as Admission[];
   } else if (input.target === 'all_admissions') {
     recipients = db
-      .prepare(`SELECT * FROM admissions WHERE status != 'rejected' ORDER BY grade, student_name`)
-      .all() as unknown as Admission[];
+      .prepare(
+        `SELECT * FROM admissions WHERE tenant_id = ? AND status != 'rejected' ORDER BY grade, student_name`
+      )
+      .all(tenantId) as unknown as Admission[];
   } else if (input.target === 'grade') {
     if (!input.grade) throw new Error('Grade is required for grade broadcast');
     recipients = db
       .prepare(
-        `SELECT * FROM admissions WHERE grade = ? AND status != 'rejected' ORDER BY student_name`
+        `SELECT * FROM admissions WHERE tenant_id = ? AND grade = ? AND status != 'rejected' ORDER BY student_name`
       )
-      .all(input.grade) as unknown as Admission[];
+      .all(tenantId, input.grade) as unknown as Admission[];
   } else if (input.target === 'fee_defaulters') {
     recipients = db
       .prepare(
         `SELECT DISTINCT a.*
          FROM admissions a
-         JOIN fee_invoices i ON i.admission_id = a.id
-         WHERE (i.total_amount - i.discount_amount - i.paid_amount) > 0
+         JOIN fee_invoices i ON i.admission_id = a.id AND i.tenant_id = a.tenant_id
+         WHERE a.tenant_id = ? AND (i.total_amount - i.discount_amount - i.paid_amount) > 0
          ORDER BY a.grade, a.student_name`
       )
-      .all() as unknown as Admission[];
+      .all(tenantId) as unknown as Admission[];
   }
 
-  const settings = getSettings(db);
+  const settings = getSettings(db, tenantId);
   const messages: EmailMessage[] = [];
   let sent = 0;
   let failed = 0;
@@ -420,8 +501,12 @@ export async function sendBulkEmail(
       grade: adm.grade,
       application_no: adm.application_no,
       school_name: settings.school_name,
+      school_address: settings.school_address,
+      school_phone: settings.school_phone,
+      school_email: settings.school_email,
+      school_website: settings.school_website,
     };
-    const msg = await sendEmailMessage(db, {
+    const msg = await sendEmailMessage(db, tenantId, {
       admission_id: adm.id,
       recipient_name: adm.parent_name,
       recipient_email: adm.parent_email,
@@ -448,26 +533,27 @@ export function buildAdmissionEmail(
   adm: Admission,
   kind: 'received' | 'status_update'
 ): { subject: string; body: string } {
+  const sig = formatSchoolSignature(settings);
   if (kind === 'received') {
     return {
       subject: `Admission Application Received: ${adm.student_name} (${adm.application_no})`,
-      body: `Dear ${adm.parent_name},\n\nWe have received the admission application (${adm.application_no}) for ${adm.student_name} (${adm.grade}) at ${settings.school_name}.\nCurrent status: ${adm.status.replace('_', ' ').toUpperCase()}.\n\nRegards,\n${settings.school_name}`,
+      body: `Dear ${adm.parent_name},\n\nWe have received the admission application (${adm.application_no}) for ${adm.student_name} (${adm.grade}) at ${settings.school_name}.\nCurrent status: ${adm.status.replace('_', ' ').toUpperCase()}.\n\n${sig}`,
     };
   }
   if (adm.status === 'enrolled') {
     return {
       subject: `Enrollment Confirmed: ${adm.student_name} (${adm.application_no})`,
-      body: `Dear ${adm.parent_name},\n\nWelcome to ${settings.school_name}! ${adm.student_name} (${adm.application_no}) is now officially ENROLLED in ${adm.grade}.\n\nRegards,\n${settings.school_name}`,
+      body: `Dear ${adm.parent_name},\n\nWelcome to ${settings.school_name}! ${adm.student_name} (${adm.application_no}) is now officially ENROLLED in ${adm.grade}.\n\n${sig}`,
     };
   }
   if (adm.status === 'approved') {
     return {
       subject: `Admission Approved: ${adm.student_name} (${adm.application_no})`,
-      body: `Congratulations ${adm.parent_name}!\n\nAdmission application ${adm.application_no} for ${adm.student_name} (${adm.grade}) at ${settings.school_name} has been APPROVED. Please complete the admission fee to confirm enrollment.\n\nRegards,\n${settings.school_name}`,
+      body: `Congratulations ${adm.parent_name}!\n\nAdmission application ${adm.application_no} for ${adm.student_name} (${adm.grade}) at ${settings.school_name} has been APPROVED. Please complete the admission fee to confirm enrollment.\n\n${sig}`,
     };
   }
   return {
     subject: `Admission Status Update: ${adm.student_name} (${adm.application_no})`,
-    body: `Dear ${adm.parent_name},\n\nThe admission status for ${adm.student_name} (${adm.application_no}) at ${settings.school_name} is now: ${adm.status.replace('_', ' ').toUpperCase()}.\n\nRegards,\n${settings.school_name}`,
+    body: `Dear ${adm.parent_name},\n\nThe admission status for ${adm.student_name} (${adm.application_no}) at ${settings.school_name} is now: ${adm.status.replace('_', ' ').toUpperCase()}.\n\n${sig}`,
   };
 }

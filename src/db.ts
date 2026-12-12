@@ -1,7 +1,15 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { SchoolSettings } from './types.ts';
+import type { SchoolSettings, Tenant } from './types.ts';
+
+function makeSvgLogoDataUri(bg: string, label: string, accent: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="${bg}"/><circle cx="32" cy="24" r="10" fill="${accent}" opacity="0.25"/><text x="32" y="40" text-anchor="middle" font-family="Arial,sans-serif" font-size="22" font-weight="700" fill="#ffffff">${label}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+export const DEFAULT_GREENFIELD_LOGO = makeSvgLogoDataUri('#2563eb', 'GF', '#93c5fd');
+export const DEFAULT_BUTTERFLY_LOGO = makeSvgLogoDataUri('#db2777', 'BK', '#fbcfe8');
 
 export function createDatabase(dbPath: string): DatabaseSync {
   if (dbPath !== ':memory:') {
@@ -19,16 +27,73 @@ export function createDatabase(dbPath: string): DatabaseSync {
   return db;
 }
 
+function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return cols.some((c) => c.name === column);
+}
+
+function tableExists(db: DatabaseSync, table: string): boolean {
+  const row = db
+    .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(table);
+  return Boolean(row);
+}
+
+function hasSingleColUnique(db: DatabaseSync, table: string, col: string): boolean {
+  const idxList = db.prepare(`PRAGMA index_list(${table})`).all() as Array<{
+    name: string;
+    unique: number;
+  }>;
+  for (const idx of idxList) {
+    if (!idx.unique) continue;
+    const cols = db.prepare(`PRAGMA index_info(${idx.name})`).all() as Array<{ name: string }>;
+    if (cols.length === 1 && cols[0].name === col) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function initSchema(db: DatabaseSync): void {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS tenants (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      slug TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      tagline TEXT NOT NULL DEFAULT '',
+      academic_year TEXT NOT NULL DEFAULT '2026-2027',
+      currency_symbol TEXT NOT NULL DEFAULT '₹',
+      logo_url TEXT NOT NULL DEFAULT '',
+      address TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL DEFAULT '',
+      website TEXT NOT NULL DEFAULT '',
+      primary_color TEXT NOT NULL DEFAULT '#2563eb',
+      created_at TEXT NOT NULL
+    );
+  `);
+
+  // Migrate legacy single-tenant DB or single-column UNIQUE constraints
+  if (
+    tableExists(db, 'admissions') &&
+    (!hasColumn(db, 'admissions', 'tenant_id') ||
+      hasSingleColUnique(db, 'admissions', 'application_no'))
+  ) {
+    migrateLegacySchema(db);
+  }
+
+  db.exec(`
     CREATE TABLE IF NOT EXISTS settings (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL
+      tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      key TEXT NOT NULL,
+      value TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, key)
     );
 
     CREATE TABLE IF NOT EXISTS admissions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      application_no TEXT UNIQUE NOT NULL,
+      tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+      application_no TEXT NOT NULL,
       student_name TEXT NOT NULL,
       dob TEXT NOT NULL DEFAULT '',
       gender TEXT NOT NULL DEFAULT '',
@@ -43,11 +108,13 @@ function initSchema(db: DatabaseSync): void {
       notes TEXT NOT NULL DEFAULT '',
       applied_at TEXT NOT NULL,
       enrolled_at TEXT,
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      UNIQUE(tenant_id, application_no)
     );
 
     CREATE TABLE IF NOT EXISTS fee_structures (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
       grade TEXT NOT NULL,
       title TEXT NOT NULL,
       amount REAL NOT NULL,
@@ -55,19 +122,21 @@ function initSchema(db: DatabaseSync): void {
       is_mandatory INTEGER NOT NULL DEFAULT 1
     );
 
+    DROP INDEX IF EXISTS idx_fee_structures_grade_title;
     DELETE FROM fee_structures
     WHERE id NOT IN (
       SELECT MIN(id)
       FROM fee_structures
-      GROUP BY lower(trim(grade)), lower(trim(title))
+      GROUP BY tenant_id, lower(trim(grade)), lower(trim(title))
     );
 
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_fee_structures_grade_title
-      ON fee_structures(grade COLLATE NOCASE, title COLLATE NOCASE);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_fee_structures_tenant_grade_title
+      ON fee_structures(tenant_id, grade COLLATE NOCASE, title COLLATE NOCASE);
 
     CREATE TABLE IF NOT EXISTS fee_invoices (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      invoice_no TEXT UNIQUE NOT NULL,
+      tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+      invoice_no TEXT NOT NULL,
       admission_id INTEGER NOT NULL REFERENCES admissions(id) ON DELETE CASCADE,
       title TEXT NOT NULL,
       total_amount REAL NOT NULL,
@@ -75,23 +144,27 @@ function initSchema(db: DatabaseSync): void {
       paid_amount REAL NOT NULL DEFAULT 0,
       due_date TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'unpaid',
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      UNIQUE(tenant_id, invoice_no)
     );
 
     CREATE TABLE IF NOT EXISTS fee_payments (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      receipt_no TEXT UNIQUE NOT NULL,
+      tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+      receipt_no TEXT NOT NULL,
       invoice_id INTEGER NOT NULL REFERENCES fee_invoices(id) ON DELETE CASCADE,
       admission_id INTEGER NOT NULL REFERENCES admissions(id) ON DELETE CASCADE,
       amount REAL NOT NULL,
       payment_method TEXT NOT NULL DEFAULT 'cash',
       reference_no TEXT NOT NULL DEFAULT '',
       notes TEXT NOT NULL DEFAULT '',
-      paid_at TEXT NOT NULL
+      paid_at TEXT NOT NULL,
+      UNIQUE(tenant_id, receipt_no)
     );
 
     CREATE TABLE IF NOT EXISTS whatsapp_messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
       admission_id INTEGER REFERENCES admissions(id) ON DELETE SET NULL,
       recipient_name TEXT NOT NULL,
       recipient_phone TEXT NOT NULL,
@@ -108,6 +181,7 @@ function initSchema(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS email_messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
       admission_id INTEGER REFERENCES admissions(id) ON DELETE SET NULL,
       recipient_name TEXT NOT NULL,
       recipient_email TEXT NOT NULL,
@@ -122,21 +196,194 @@ function initSchema(db: DatabaseSync): void {
       sent_at TEXT NOT NULL
     );
 
-    CREATE INDEX IF NOT EXISTS idx_admissions_status ON admissions(status);
-    CREATE INDEX IF NOT EXISTS idx_admissions_grade ON admissions(grade);
-    CREATE INDEX IF NOT EXISTS idx_invoices_admission ON fee_invoices(admission_id);
-    CREATE INDEX IF NOT EXISTS idx_invoices_status ON fee_invoices(status);
-    CREATE INDEX IF NOT EXISTS idx_payments_paid_at ON fee_payments(paid_at);
-    CREATE INDEX IF NOT EXISTS idx_whatsapp_sent_at ON whatsapp_messages(sent_at);
-    CREATE INDEX IF NOT EXISTS idx_email_sent_at ON email_messages(sent_at);
+    CREATE INDEX IF NOT EXISTS idx_admissions_tenant_status ON admissions(tenant_id, status);
+    CREATE INDEX IF NOT EXISTS idx_admissions_tenant_grade ON admissions(tenant_id, grade);
+    CREATE INDEX IF NOT EXISTS idx_invoices_tenant_admission ON fee_invoices(tenant_id, admission_id);
+    CREATE INDEX IF NOT EXISTS idx_invoices_tenant_status ON fee_invoices(tenant_id, status);
+    CREATE INDEX IF NOT EXISTS idx_payments_tenant_paid_at ON fee_payments(tenant_id, paid_at);
+    CREATE INDEX IF NOT EXISTS idx_whatsapp_tenant_sent_at ON whatsapp_messages(tenant_id, sent_at);
+    CREATE INDEX IF NOT EXISTS idx_email_tenant_sent_at ON email_messages(tenant_id, sent_at);
   `);
 }
 
-function seedDefaults(db: DatabaseSync): void {
-  const defaultSettings: Record<string, string> = {
-    school_name: 'Greenfield Public School',
-    academic_year: '2026-2027',
-    currency_symbol: '₹',
+function migrateLegacySchema(db: DatabaseSync): void {
+  const now = new Date().toISOString();
+  const legacySettingsRows = tableExists(db, 'settings')
+    ? (db.prepare('SELECT key, value FROM settings').all() as Array<{ key: string; value: string }>)
+    : [];
+  const legacyMap: Record<string, string> = {};
+  for (const r of legacySettingsRows) legacyMap[r.key] = r.value;
+
+  const existingTenant = db.prepare('SELECT id FROM tenants ORDER BY id ASC LIMIT 1').get() as
+    | { id: number }
+    | undefined;
+  let tenantId = existingTenant?.id;
+  if (!tenantId) {
+    const info = db
+      .prepare(
+        `INSERT INTO tenants (
+          slug, name, tagline, academic_year, currency_symbol, logo_url,
+          address, phone, email, website, primary_color, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        'schooldesk-node-ts',
+        legacyMap.school_name ?? 'Greenfield Public School',
+        'Excellence in Education',
+        legacyMap.academic_year ?? '2026-2027',
+        legacyMap.currency_symbol ?? '₹',
+        DEFAULT_GREENFIELD_LOGO,
+        '14 Knowledge Park Avenue, Sector 4, Bengaluru 560001',
+        '+91 80 4123 7890',
+        legacyMap.smtp_from ?? 'admissions@greenfieldschool.edu',
+        'https://schooldesk-node-ts.onrender.com',
+        '#2563eb',
+        now
+      );
+    tenantId = Number(info.lastInsertRowid);
+  }
+
+  for (const tbl of [
+    'admissions',
+    'fee_structures',
+    'fee_invoices',
+    'fee_payments',
+    'whatsapp_messages',
+    'email_messages',
+  ]) {
+    if (tableExists(db, tbl) && !hasColumn(db, tbl, 'tenant_id')) {
+      db.exec(`ALTER TABLE ${tbl} ADD COLUMN tenant_id INTEGER NOT NULL DEFAULT ${tenantId};`);
+    }
+  }
+
+  if (tableExists(db, 'settings') && !hasColumn(db, 'settings', 'tenant_id')) {
+    db.exec(`
+      CREATE TABLE settings_new (
+        tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, key)
+      );
+    `);
+    const ins = db.prepare('INSERT OR IGNORE INTO settings_new (tenant_id, key, value) VALUES (?, ?, ?)');
+    for (const r of legacySettingsRows) {
+      ins.run(tenantId, r.key, r.value);
+    }
+    db.exec('DROP TABLE settings; ALTER TABLE settings_new RENAME TO settings;');
+  }
+
+  db.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    if (tableExists(db, 'admissions') && hasSingleColUnique(db, 'admissions', 'application_no')) {
+      db.exec(`
+        CREATE TABLE admissions_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          application_no TEXT NOT NULL,
+          student_name TEXT NOT NULL,
+          dob TEXT NOT NULL DEFAULT '',
+          gender TEXT NOT NULL DEFAULT '',
+          grade TEXT NOT NULL,
+          parent_name TEXT NOT NULL,
+          parent_phone TEXT NOT NULL,
+          whatsapp_number TEXT NOT NULL,
+          parent_email TEXT NOT NULL DEFAULT '',
+          address TEXT NOT NULL DEFAULT '',
+          previous_school TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'applied',
+          notes TEXT NOT NULL DEFAULT '',
+          applied_at TEXT NOT NULL,
+          enrolled_at TEXT,
+          updated_at TEXT NOT NULL,
+          UNIQUE(tenant_id, application_no)
+        );
+        INSERT INTO admissions_new (
+          id, tenant_id, application_no, student_name, dob, gender, grade, parent_name,
+          parent_phone, whatsapp_number, parent_email, address, previous_school,
+          status, notes, applied_at, enrolled_at, updated_at
+        )
+        SELECT
+          id, COALESCE(tenant_id, ${tenantId}), application_no, student_name, dob, gender, grade, parent_name,
+          parent_phone, whatsapp_number, parent_email, address, previous_school,
+          status, notes, applied_at, enrolled_at, updated_at
+        FROM admissions;
+        DROP TABLE admissions;
+        ALTER TABLE admissions_new RENAME TO admissions;
+      `);
+    }
+
+    if (tableExists(db, 'fee_invoices') && hasSingleColUnique(db, 'fee_invoices', 'invoice_no')) {
+      db.exec(`
+        CREATE TABLE fee_invoices_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          invoice_no TEXT NOT NULL,
+          admission_id INTEGER NOT NULL REFERENCES admissions(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          total_amount REAL NOT NULL,
+          discount_amount REAL NOT NULL DEFAULT 0,
+          paid_amount REAL NOT NULL DEFAULT 0,
+          due_date TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'unpaid',
+          created_at TEXT NOT NULL,
+          UNIQUE(tenant_id, invoice_no)
+        );
+        INSERT INTO fee_invoices_new (
+          id, tenant_id, invoice_no, admission_id, title, total_amount,
+          discount_amount, paid_amount, due_date, status, created_at
+        )
+        SELECT
+          id, COALESCE(tenant_id, ${tenantId}), invoice_no, admission_id, title, total_amount,
+          discount_amount, paid_amount, due_date, status, created_at
+        FROM fee_invoices;
+        DROP TABLE fee_invoices;
+        ALTER TABLE fee_invoices_new RENAME TO fee_invoices;
+      `);
+    }
+
+    if (tableExists(db, 'fee_payments') && hasSingleColUnique(db, 'fee_payments', 'receipt_no')) {
+      db.exec(`
+        CREATE TABLE fee_payments_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          tenant_id INTEGER NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+          receipt_no TEXT NOT NULL,
+          invoice_id INTEGER NOT NULL REFERENCES fee_invoices(id) ON DELETE CASCADE,
+          admission_id INTEGER NOT NULL REFERENCES admissions(id) ON DELETE CASCADE,
+          amount REAL NOT NULL,
+          payment_method TEXT NOT NULL DEFAULT 'cash',
+          reference_no TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          paid_at TEXT NOT NULL,
+          UNIQUE(tenant_id, receipt_no)
+        );
+        INSERT INTO fee_payments_new (
+          id, tenant_id, receipt_no, invoice_id, admission_id, amount,
+          payment_method, reference_no, notes, paid_at
+        )
+        SELECT
+          id, COALESCE(tenant_id, ${tenantId}), receipt_no, invoice_id, admission_id, amount,
+          payment_method, reference_no, notes, paid_at
+        FROM fee_payments;
+        DROP TABLE fee_payments;
+        ALTER TABLE fee_payments_new RENAME TO fee_payments;
+      `);
+    }
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+}
+
+export function seedTenantDefaultSettings(db: DatabaseSync, tenant: Tenant): void {
+  const defaults: Record<string, string> = {
+    school_name: tenant.name,
+    academic_year: tenant.academic_year,
+    currency_symbol: tenant.currency_symbol,
+    logo_url: tenant.logo_url,
+    school_address: tenant.address,
+    school_phone: tenant.phone,
+    school_email: tenant.email,
+    school_website: tenant.website,
+    primary_color: tenant.primary_color,
     whatsapp_mode: process.env.WHATSAPP_MODE === 'cloud_api' ? 'cloud_api' : 'mock',
     whatsapp_phone_number_id: process.env.WHATSAPP_PHONE_NUMBER_ID ?? '',
     whatsapp_access_token: process.env.WHATSAPP_ACCESS_TOKEN ?? '',
@@ -148,61 +395,132 @@ function seedDefaults(db: DatabaseSync): void {
     smtp_secure: process.env.SMTP_SECURE === 'true' ? 'true' : 'false',
     smtp_user: process.env.SMTP_USER ?? '',
     smtp_pass: process.env.SMTP_PASS ?? '',
-    smtp_from: process.env.SMTP_FROM ?? 'admissions@greenfieldschool.edu',
+    smtp_from: tenant.email || process.env.SMTP_FROM || 'admissions@schooldesk.local',
   };
 
   const insertSetting = db.prepare(
-    'INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)'
+    'INSERT OR IGNORE INTO settings (tenant_id, key, value) VALUES (?, ?, ?)'
   );
-  for (const [key, value] of Object.entries(defaultSettings)) {
-    insertSetting.run(key, value);
-  }
-
-  const fsCount = db.prepare('SELECT COUNT(*) AS cnt FROM fee_structures').get() as {
-    cnt: number;
-  };
-  if (fsCount.cnt === 0) {
-    const insertFeeStructure = db.prepare(
-      'INSERT INTO fee_structures (grade, title, amount, frequency, is_mandatory) VALUES (?, ?, ?, ?, ?)'
-    );
-    const structures: Array<[string, string, number, string, number]> = [
-      ['Nursery', 'Admission Fee', 5000, 'one_time', 1],
-      ['Nursery', 'Tuition Fee - Term 1', 12000, 'quarterly', 1],
-      ['KG', 'Admission Fee', 5000, 'one_time', 1],
-      ['KG', 'Tuition Fee - Term 1', 13500, 'quarterly', 1],
-      ['Grade 1', 'Admission Fee', 7500, 'one_time', 1],
-      ['Grade 1', 'Tuition Fee - Term 1', 15000, 'quarterly', 1],
-      ['Grade 1', 'Books & Activity Kit', 3500, 'annual', 1],
-      ['Grade 5', 'Admission Fee', 8500, 'one_time', 1],
-      ['Grade 5', 'Tuition Fee - Term 1', 18000, 'quarterly', 1],
-      ['Grade 5', 'Books & Lab Fee', 4500, 'annual', 1],
-      ['Grade 8', 'Admission Fee', 10000, 'one_time', 1],
-      ['Grade 8', 'Tuition Fee - Term 1', 22000, 'quarterly', 1],
-      ['Grade 8', 'Science & Computer Lab', 5500, 'annual', 1],
-      ['Grade 10', 'Admission Fee', 12000, 'one_time', 1],
-      ['Grade 10', 'Tuition Fee - Term 1', 26000, 'quarterly', 1],
-      ['Grade 10', 'Board Exam & Lab Fee', 6500, 'annual', 1],
-    ];
-    for (const row of structures) {
-      insertFeeStructure.run(...row);
-    }
-  }
-
-  const admCount = db.prepare('SELECT COUNT(*) AS cnt FROM admissions').get() as {
-    cnt: number;
-  };
-  if (admCount.cnt === 0) {
-    seedSampleData(db);
+  for (const [key, value] of Object.entries(defaults)) {
+    insertSetting.run(tenant.id, key, value);
   }
 }
 
-function seedSampleData(db: DatabaseSync): void {
+function seedDefaults(db: DatabaseSync): void {
+  const tenantCount = db.prepare('SELECT COUNT(*) AS cnt FROM tenants').get() as { cnt: number };
+  const now = new Date().toISOString();
+
+  if (tenantCount.cnt === 0) {
+    db.prepare(
+      `INSERT INTO tenants (
+        slug, name, tagline, academic_year, currency_symbol, logo_url,
+        address, phone, email, website, primary_color, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'schooldesk-node-ts',
+      'Greenfield Public School',
+      'Excellence in Education',
+      '2026-2027',
+      '₹',
+      DEFAULT_GREENFIELD_LOGO,
+      '14 Knowledge Park Avenue, Sector 4, Bengaluru 560001',
+      '+91 80 4123 7890',
+      'admissions@greenfieldschool.edu',
+      'https://schooldesk-node-ts.onrender.com',
+      '#2563eb',
+      now
+    );
+  }
+
+  // Ensure Butterfly Kids tenant exists as a ready-to-use multi-tenant school
+  const bkExists = db.prepare('SELECT id FROM tenants WHERE slug = ?').get('butterfly-kids') as
+    | { id: number }
+    | undefined;
+  if (!bkExists) {
+    db.prepare(
+      `INSERT INTO tenants (
+        slug, name, tagline, academic_year, currency_symbol, logo_url,
+        address, phone, email, website, primary_color, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'butterfly-kids',
+      'Butterfly Kids Pre-School',
+      'Nurturing Joyful Early Learners',
+      '2026-2027',
+      '₹',
+      DEFAULT_BUTTERFLY_LOGO,
+      '42 Blossom Garden Road, Anna Nagar, Chennai 600040',
+      '+91 98400 11223',
+      'hello@butterflykids.edu.in',
+      'https://butterfly-kids.onrender.com',
+      '#db2777',
+      now
+    );
+  }
+
+  const allTenants = db.prepare('SELECT * FROM tenants ORDER BY id ASC').all() as unknown as Tenant[];
+  for (const t of allTenants) {
+    seedTenantDefaultSettings(db, t);
+  }
+
+  const greenfield = allTenants.find((t) => t.slug === 'schooldesk-node-ts') ?? allTenants[0];
+  const butterfly = allTenants.find((t) => t.slug === 'butterfly-kids');
+
+  const gfFs = db
+    .prepare('SELECT COUNT(*) AS cnt FROM fee_structures WHERE tenant_id = ?')
+    .get(greenfield.id) as { cnt: number };
+  if (gfFs.cnt === 0) {
+    seedGreenfieldData(db, greenfield);
+  }
+
+  if (butterfly) {
+    const bkFs = db
+      .prepare('SELECT COUNT(*) AS cnt FROM fee_structures WHERE tenant_id = ?')
+      .get(butterfly.id) as { cnt: number };
+    if (bkFs.cnt === 0) {
+      seedButterflyKidsData(db, butterfly);
+    }
+  }
+}
+
+function seedGreenfieldData(db: DatabaseSync, tenant: Tenant): void {
+  const tid = tenant.id;
+  const insertFeeStructure = db.prepare(
+    'INSERT INTO fee_structures (tenant_id, grade, title, amount, frequency, is_mandatory) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+  const structures: Array<[string, string, number, string, number]> = [
+    ['Nursery', 'Admission Fee', 5000, 'one_time', 1],
+    ['Nursery', 'Tuition Fee - Term 1', 12000, 'quarterly', 1],
+    ['KG', 'Admission Fee', 5000, 'one_time', 1],
+    ['KG', 'Tuition Fee - Term 1', 13500, 'quarterly', 1],
+    ['Grade 1', 'Admission Fee', 7500, 'one_time', 1],
+    ['Grade 1', 'Tuition Fee - Term 1', 15000, 'quarterly', 1],
+    ['Grade 1', 'Books & Activity Kit', 3500, 'annual', 1],
+    ['Grade 5', 'Admission Fee', 8500, 'one_time', 1],
+    ['Grade 5', 'Tuition Fee - Term 1', 18000, 'quarterly', 1],
+    ['Grade 5', 'Books & Lab Fee', 4500, 'annual', 1],
+    ['Grade 8', 'Admission Fee', 10000, 'one_time', 1],
+    ['Grade 8', 'Tuition Fee - Term 1', 22000, 'quarterly', 1],
+    ['Grade 8', 'Science & Computer Lab', 5500, 'annual', 1],
+    ['Grade 10', 'Admission Fee', 12000, 'one_time', 1],
+    ['Grade 10', 'Tuition Fee - Term 1', 26000, 'quarterly', 1],
+    ['Grade 10', 'Board Exam & Lab Fee', 6500, 'annual', 1],
+  ];
+  for (const row of structures) {
+    insertFeeStructure.run(tid, ...row);
+  }
+
+  const admCount = db
+    .prepare('SELECT COUNT(*) AS cnt FROM admissions WHERE tenant_id = ?')
+    .get(tid) as { cnt: number };
+  if (admCount.cnt > 0) return;
+
   const insertAdm = db.prepare(`
     INSERT INTO admissions (
-      application_no, student_name, dob, gender, grade, parent_name,
+      tenant_id, application_no, student_name, dob, gender, grade, parent_name,
       parent_phone, whatsapp_number, parent_email, address, previous_school,
       status, notes, applied_at, enrolled_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const sampleAdmissions: Array<[
@@ -248,133 +566,296 @@ function seedSampleData(db: DatabaseSync): void {
     ]
   ];
 
+  const admIds: number[] = [];
   for (const row of sampleAdmissions) {
-    insertAdm.run(...row);
+    const res = insertAdm.run(tid, ...row);
+    admIds.push(Number(res.lastInsertRowid));
   }
 
   const insertInv = db.prepare(`
     INSERT INTO fee_invoices (
-      invoice_no, admission_id, title, total_amount, discount_amount,
+      tenant_id, invoice_no, admission_id, title, total_amount, discount_amount,
       paid_amount, due_date, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const sampleInvoices: Array<[string, number, string, number, number, number, string, string, string]> = [
-    ['INV-2026-0001', 1, 'Admission Fee', 8500, 0, 8500, '2026-11-20', 'paid', '2026-11-12T11:05:00.000Z'],
-    ['INV-2026-0002', 1, 'Tuition Fee - Term 1', 18000, 0, 18000, '2026-11-30', 'paid', '2026-11-12T11:05:00.000Z'],
-    ['INV-2026-0003', 2, 'Admission Fee', 10000, 0, 10000, '2026-11-25', 'paid', '2026-11-18T14:25:00.000Z'],
-    ['INV-2026-0004', 2, 'Tuition Fee - Term 1', 22000, 2200, 10000, '2026-12-01', 'overdue', '2026-11-18T14:25:00.000Z'],
-    ['INV-2026-0005', 3, 'Admission Fee', 7500, 0, 7500, '2026-11-30', 'paid', '2026-11-22T09:50:00.000Z'],
-    ['INV-2026-0006', 3, 'Tuition Fee - Term 1', 15000, 0, 5000, '2026-12-15', 'partial', '2026-11-22T09:50:00.000Z'],
-    ['INV-2026-0007', 4, 'Admission Fee', 12000, 0, 0, '2026-12-18', 'unpaid', '2026-12-03T16:15:00.000Z'],
+    ['INV-2026-0001', admIds[0], 'Admission Fee', 8500, 0, 8500, '2026-11-20', 'paid', '2026-11-12T11:05:00.000Z'],
+    ['INV-2026-0002', admIds[0], 'Tuition Fee - Term 1', 18000, 0, 18000, '2026-11-30', 'paid', '2026-11-12T11:05:00.000Z'],
+    ['INV-2026-0003', admIds[1], 'Admission Fee', 10000, 0, 10000, '2026-11-25', 'paid', '2026-11-18T14:25:00.000Z'],
+    ['INV-2026-0004', admIds[1], 'Tuition Fee - Term 1', 22000, 2200, 10000, '2026-12-01', 'overdue', '2026-11-18T14:25:00.000Z'],
+    ['INV-2026-0005', admIds[2], 'Admission Fee', 7500, 0, 7500, '2026-11-30', 'paid', '2026-11-22T09:50:00.000Z'],
+    ['INV-2026-0006', admIds[2], 'Tuition Fee - Term 1', 15000, 0, 5000, '2026-12-15', 'partial', '2026-11-22T09:50:00.000Z'],
+    ['INV-2026-0007', admIds[3], 'Admission Fee', 12000, 0, 0, '2026-12-18', 'unpaid', '2026-12-03T16:15:00.000Z'],
   ];
 
+  const invIds: number[] = [];
   for (const inv of sampleInvoices) {
-    insertInv.run(...inv);
+    const res = insertInv.run(tid, ...inv);
+    invIds.push(Number(res.lastInsertRowid));
   }
 
   const insertPay = db.prepare(`
     INSERT INTO fee_payments (
-      receipt_no, invoice_id, admission_id, amount, payment_method, reference_no, notes, paid_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      tenant_id, receipt_no, invoice_id, admission_id, amount, payment_method, reference_no, notes, paid_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const samplePayments: Array<[string, number, number, number, string, string, string, string]> = [
-    ['RCPT-2026-0001', 1, 1, 8500, 'upi', 'UPI-48291022', 'Paid at admission desk', '2026-11-12T11:10:00.000Z'],
-    ['RCPT-2026-0002', 2, 1, 18000, 'bank_transfer', 'NEFT-993012', 'Full Term 1 fee', '2026-11-15T15:20:00.000Z'],
-    ['RCPT-2026-0003', 3, 2, 10000, 'card', 'CARD-7721', 'Admission fee', '2026-11-18T14:30:00.000Z'],
-    ['RCPT-2026-0004', 4, 2, 10000, 'upi', 'UPI-55102911', 'First installment', '2026-11-20T10:00:00.000Z'],
-    ['RCPT-2026-0005', 5, 3, 7500, 'cash', 'CASH-001', 'Cash receipt issued', '2026-11-22T10:00:00.000Z'],
-    ['RCPT-2026-0006', 6, 3, 5000, 'upi', 'UPI-61829300', 'Partial Term 1 payment', '2026-12-02T13:15:00.000Z'],
+    ['RCPT-2026-0001', invIds[0], admIds[0], 8500, 'upi', 'UPI-48291022', 'Paid at admission desk', '2026-11-12T11:10:00.000Z'],
+    ['RCPT-2026-0002', invIds[1], admIds[0], 18000, 'bank_transfer', 'NEFT-993012', 'Full Term 1 fee', '2026-11-15T15:20:00.000Z'],
+    ['RCPT-2026-0003', invIds[2], admIds[1], 10000, 'card', 'CARD-7721', 'Admission fee', '2026-11-18T14:30:00.000Z'],
+    ['RCPT-2026-0004', invIds[3], admIds[1], 10000, 'upi', 'UPI-55102911', 'First installment', '2026-11-20T10:00:00.000Z'],
+    ['RCPT-2026-0005', invIds[4], admIds[2], 7500, 'cash', 'CASH-001', 'Cash receipt issued', '2026-11-22T10:00:00.000Z'],
+    ['RCPT-2026-0006', invIds[5], admIds[2], 5000, 'upi', 'UPI-61829300', 'Partial Term 1 payment', '2026-12-02T13:15:00.000Z'],
   ];
 
   for (const pay of samplePayments) {
-    insertPay.run(...pay);
+    insertPay.run(tid, ...pay);
   }
 
   const insertWa = db.prepare(`
     INSERT INTO whatsapp_messages (
-      admission_id, recipient_name, recipient_phone, category, template_name,
+      tenant_id, admission_id, recipient_name, recipient_phone, category, template_name,
       message_body, provider, status, external_message_id, error_message, wa_me_link, sent_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
+  const footer = `${tenant.name} | ${tenant.address} | Tel: ${tenant.phone}`;
   const sampleWa: Array<[number | null, string, string, string, string, string, string, string, string, string, string, string]> = [
     [
-      1, 'Rajesh Sharma', '919876543210', 'admission', 'admission_enrolled',
-      'Dear Rajesh Sharma, Aarav Sharma (ADM-2026-0001) is officially enrolled in Grade 5 at Greenfield Public School.',
+      admIds[0], 'Rajesh Sharma', '919876543210', 'admission', 'admission_enrolled',
+      `Dear Rajesh Sharma, Aarav Sharma (ADM-2026-0001) is officially enrolled in Grade 5.\n— ${footer}`,
       'mock', 'read', 'wamid.mock.1001', '', 'https://wa.me/919876543210?text=Dear%20Rajesh%20Sharma',
       '2026-11-12T11:02:00.000Z'
     ],
     [
-      2, 'Meera Verma', '919811223344', 'fee_reminder', 'fee_due_reminder',
-      'Dear Meera Verma, a balance of ₹9,800 is pending for Ananya Verma (INV-2026-0004, due 2026-12-01). Please settle at the earliest.',
+      admIds[1], 'Meera Verma', '919811223344', 'fee_reminder', 'fee_due_reminder',
+      `Dear Meera Verma, a balance of ₹9,800 is pending for Ananya Verma (INV-2026-0004, due 2026-12-01).\n— ${footer}`,
       'mock', 'delivered', 'wamid.mock.1002', '', 'https://wa.me/919811223344?text=Dear%20Meera%20Verma',
       '2026-12-04T09:00:00.000Z'
     ],
     [
-      3, 'Kiran Patel', '919822334455', 'fee_receipt', 'payment_receipt',
-      'Thank you Kiran Patel! Received ₹5,000 for Vihaan Patel (Receipt RCPT-2026-0006). Remaining balance on INV-2026-0006: ₹10,000.',
+      admIds[2], 'Kiran Patel', '919822334455', 'fee_receipt', 'payment_receipt',
+      `Thank you Kiran Patel! Received ₹5,000 for Vihaan Patel (Receipt RCPT-2026-0006).\n— ${footer}`,
       'mock', 'read', 'wamid.mock.1003', '', 'https://wa.me/919822334455?text=Thank%20you%20Kiran%20Patel',
       '2026-12-02T13:16:00.000Z'
     ],
     [
-      4, 'Suresh Nair', '919845012345', 'admission', 'admission_approved',
-      'Congratulations Suresh Nair! Admission application ADM-2026-0004 for Diya Nair (Grade 10) has been approved.',
+      admIds[3], 'Suresh Nair', '919845012345', 'admission', 'admission_approved',
+      `Congratulations Suresh Nair! Admission ADM-2026-0004 for Diya Nair (Grade 10) is approved.\n— ${footer}`,
       'mock', 'sent', 'wamid.mock.1004', '', 'https://wa.me/919845012345?text=Congratulations%20Suresh%20Nair',
       '2026-12-03T16:12:00.000Z'
     ]
   ];
-
   for (const wa of sampleWa) {
-    insertWa.run(...wa);
+    insertWa.run(tid, ...wa);
   }
 
   const insertEmail = db.prepare(`
     INSERT INTO email_messages (
-      admission_id, recipient_name, recipient_email, category, subject,
+      tenant_id, admission_id, recipient_name, recipient_email, category, subject,
       message_body, provider, status, external_message_id, error_message, mailto_link, sent_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const sampleEmails: Array<[number | null, string, string, string, string, string, string, string, string, string, string, string]> = [
     [
-      1, 'Rajesh Sharma', 'rajesh.sharma@example.com', 'admission',
+      admIds[0], 'Rajesh Sharma', 'rajesh.sharma@example.com', 'admission',
       'Enrollment Confirmed: Aarav Sharma (ADM-2026-0001)',
-      'Dear Rajesh Sharma,\n\nWelcome to Greenfield Public School! Aarav Sharma (ADM-2026-0001) is officially enrolled in Grade 5.',
+      `Dear Rajesh Sharma,\n\nWelcome to ${tenant.name}! Aarav Sharma (ADM-2026-0001) is enrolled in Grade 5.\n\n${footer}`,
       'mock', 'delivered', 'msg.mock.2001@schooldesk.local', '',
       'mailto:rajesh.sharma@example.com?subject=Enrollment%20Confirmed',
       '2026-11-12T11:03:00.000Z'
     ],
     [
-      2, 'Meera Verma', 'meera.verma@example.com', 'fee_reminder',
+      admIds[1], 'Meera Verma', 'meera.verma@example.com', 'fee_reminder',
       'Fee Reminder: Ananya Verma (INV-2026-0004)',
-      'Dear Meera Verma,\n\nA balance of ₹9,800 is pending for Ananya Verma (INV-2026-0004, due 2026-12-01). Please settle at the earliest.',
+      `Dear Meera Verma,\n\nA balance of ₹9,800 is pending for Ananya Verma (INV-2026-0004, due 2026-12-01).\n\n${footer}`,
       'mock', 'delivered', 'msg.mock.2002@schooldesk.local', '',
       'mailto:meera.verma@example.com?subject=Fee%20Reminder',
       '2026-12-04T09:05:00.000Z'
     ]
   ];
-
   for (const em of sampleEmails) {
-    insertEmail.run(...em);
+    insertEmail.run(tid, ...em);
   }
 }
 
-export function getSettings(db: DatabaseSync): SchoolSettings {
-  const rows = db.prepare('SELECT key, value FROM settings').all() as Array<{
-    key: string;
-    value: string;
-  }>;
+function seedButterflyKidsData(db: DatabaseSync, tenant: Tenant): void {
+  const tid = tenant.id;
+  const insertFs = db.prepare(
+    'INSERT INTO fee_structures (tenant_id, grade, title, amount, frequency, is_mandatory) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+  const structures: Array<[string, string, number, string, number]> = [
+    ['Nursery', 'Admission & Activity Kit', 6000, 'one_time', 1],
+    ['Nursery', 'Playgroup Tuition - Term 1', 14000, 'quarterly', 1],
+    ['KG', 'Admission & Activity Kit', 6500, 'one_time', 1],
+    ['KG', 'Kindergarten Tuition - Term 1', 15500, 'quarterly', 1],
+    ['Grade 1', 'Admission Fee', 7500, 'one_time', 1],
+    ['Grade 1', 'Tuition Fee - Term 1', 17000, 'quarterly', 1],
+  ];
+  for (const s of structures) {
+    insertFs.run(tid, ...s);
+  }
+
+  const admCount = db
+    .prepare('SELECT COUNT(*) AS cnt FROM admissions WHERE tenant_id = ?')
+    .get(tid) as { cnt: number };
+  if (admCount.cnt > 0) return;
+
+  const insertAdm = db.prepare(`
+    INSERT INTO admissions (
+      tenant_id, application_no, student_name, dob, gender, grade, parent_name,
+      parent_phone, whatsapp_number, parent_email, address, previous_school,
+      status, notes, applied_at, enrolled_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const rows: Array<[
+    string, string, string, string, string, string,
+    string, string, string, string, string, string,
+    string, string, string | null, string
+  ]> = [
+    [
+      'ADM-2026-0001', 'Maya Krishnan', '2022-05-14', 'Female', 'Nursery', 'Lakshmi Krishnan',
+      '9840123456', '919840123456', 'lakshmi.k@example.com', '18 East Coast Road, Chennai',
+      '', 'enrolled', 'Morning batch',
+      '2026-11-18T09:00:00.000Z', '2026-11-20T10:00:00.000Z', '2026-11-20T10:00:00.000Z'
+    ],
+    [
+      'ADM-2026-0002', 'Rohan Menon', '2021-09-02', 'Male', 'KG', 'Arvind Menon',
+      '9840987654', '919840987654', 'arvind.menon@example.com', '7 Kilpauk Garden, Chennai',
+      'Tiny Tots', 'enrolled', 'Van transport requested',
+      '2026-11-25T11:30:00.000Z', '2026-11-28T15:00:00.000Z', '2026-11-28T15:00:00.000Z'
+    ],
+    [
+      'ADM-2026-0003', 'Zara Ahmed', '2022-03-19', 'Female', 'Nursery', 'Farhan Ahmed',
+      '9840556677', '919840556677', 'farhan.ahmed@example.com', '9 Besant Nagar, Chennai',
+      '', 'approved', 'Campus tour completed',
+      '2026-12-06T10:15:00.000Z', null, '2026-12-07T14:00:00.000Z'
+    ],
+  ];
+
+  const admIds: number[] = [];
+  for (const r of rows) {
+    const res = insertAdm.run(tid, ...r);
+    admIds.push(Number(res.lastInsertRowid));
+  }
+
+  const inv1 = Number(
+    db
+      .prepare(
+        `INSERT INTO fee_invoices (tenant_id, invoice_no, admission_id, title, total_amount, discount_amount, paid_amount, due_date, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(tid, 'INV-2026-0001', admIds[0], 'Admission & Activity Kit', 6000, 0, 6000, '2026-11-25', 'paid', '2026-11-20T10:05:00.000Z')
+      .lastInsertRowid
+  );
+  db.prepare(
+    `INSERT INTO fee_invoices (tenant_id, invoice_no, admission_id, title, total_amount, discount_amount, paid_amount, due_date, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(tid, 'INV-2026-0002', admIds[1], 'Kindergarten Tuition - Term 1', 15500, 0, 7500, '2026-12-20', 'partial', '2026-11-28T15:05:00.000Z');
+
+  db.prepare(
+    `INSERT INTO fee_payments (tenant_id, receipt_no, invoice_id, admission_id, amount, payment_method, reference_no, notes, paid_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(tid, 'RCPT-2026-0001', inv1, admIds[0], 6000, 'upi', 'UPI-BK-101', 'Paid online', '2026-11-20T10:10:00.000Z');
+
+  const footer = `${tenant.name} | ${tenant.address} | Tel: ${tenant.phone}`;
+  db.prepare(
+    `INSERT INTO whatsapp_messages (tenant_id, admission_id, recipient_name, recipient_phone, category, template_name, message_body, provider, status, external_message_id, error_message, wa_me_link, sent_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    tid, admIds[0], 'Lakshmi Krishnan', '919840123456', 'admission', 'admission_enrolled',
+    `Dear Lakshmi Krishnan, welcome! Maya Krishnan (ADM-2026-0001) is enrolled in Nursery.\n— ${footer}`,
+    'mock', 'delivered', 'wamid.mock.bk1', '', 'https://wa.me/919840123456?text=Welcome', '2026-11-20T10:12:00.000Z'
+  );
+
+  db.prepare(
+    `INSERT INTO email_messages (tenant_id, admission_id, recipient_name, recipient_email, category, subject, message_body, provider, status, external_message_id, error_message, mailto_link, sent_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    tid, admIds[0], 'Lakshmi Krishnan', 'lakshmi.k@example.com', 'admission',
+    `Welcome to ${tenant.name} — Maya Krishnan`,
+    `Dear Lakshmi Krishnan,\n\nMaya Krishnan (ADM-2026-0001) is enrolled in Nursery.\n\n${footer}`,
+    'mock', 'delivered', 'msg.mock.bk1@schooldesk.local', '', 'mailto:lakshmi.k@example.com?subject=Welcome', '2026-11-20T10:13:00.000Z'
+  );
+}
+
+export function getTenantById(db: DatabaseSync, id: number): Tenant | null {
+  const row = db.prepare('SELECT * FROM tenants WHERE id = ?').get(id) as Tenant | undefined;
+  return row ?? null;
+}
+
+export function getTenantBySlug(db: DatabaseSync, slug: string): Tenant | null {
+  const row = db.prepare('SELECT * FROM tenants WHERE lower(slug) = lower(?)').get(slug) as
+    | Tenant
+    | undefined;
+  return row ?? null;
+}
+
+export function resolveTenant(
+  db: DatabaseSync,
+  hints: {
+    tenantIdHeader?: string;
+    tenantSlugHeader?: string;
+    queryTenant?: string;
+    hostHeader?: string;
+  }
+): Tenant {
+  if (hints.tenantIdHeader) {
+    const num = Number(hints.tenantIdHeader);
+    if (Number.isInteger(num) && num > 0) {
+      const byId = getTenantById(db, num);
+      if (byId) return byId;
+    }
+  }
+
+  const slugHint = (hints.queryTenant || hints.tenantSlugHeader || '').trim();
+  if (slugHint) {
+    const bySlug = getTenantBySlug(db, slugHint);
+    if (bySlug) return bySlug;
+  }
+
+  if (hints.hostHeader) {
+    const hostname = hints.hostHeader.split(':')[0].toLowerCase();
+    const subdomain = hostname.split('.')[0];
+    if (subdomain && subdomain !== 'localhost' && subdomain !== '127') {
+      const byHost = getTenantBySlug(db, subdomain);
+      if (byHost) return byHost;
+    }
+  }
+
+  const first = db.prepare('SELECT * FROM tenants ORDER BY id ASC LIMIT 1').get() as
+    | Tenant
+    | undefined;
+  if (!first) {
+    throw new Error('No school tenants configured');
+  }
+  return first;
+}
+
+export function getSettings(db: DatabaseSync, tenantId: number): SchoolSettings {
+  const tenant = getTenantById(db, tenantId);
+  const rows = db
+    .prepare('SELECT key, value FROM settings WHERE tenant_id = ?')
+    .all(tenantId) as Array<{ key: string; value: string }>;
   const map: Record<string, string> = {};
   for (const row of rows) {
     map[row.key] = row.value;
   }
 
   return {
-    school_name: map.school_name ?? 'Greenfield Public School',
-    academic_year: map.academic_year ?? '2026-2027',
-    currency_symbol: map.currency_symbol ?? '₹',
+    school_name: tenant?.name ?? map.school_name ?? 'Greenfield Public School',
+    academic_year: tenant?.academic_year ?? map.academic_year ?? '2026-2027',
+    currency_symbol: tenant?.currency_symbol ?? map.currency_symbol ?? '₹',
+    logo_url: tenant?.logo_url ?? map.logo_url ?? '',
+    school_address: tenant?.address ?? map.school_address ?? '',
+    school_phone: tenant?.phone ?? map.school_phone ?? '',
+    school_email: tenant?.email ?? map.school_email ?? '',
+    school_website: tenant?.website ?? map.school_website ?? '',
+    primary_color: tenant?.primary_color ?? map.primary_color ?? '#2563eb',
     whatsapp_mode: map.whatsapp_mode === 'cloud_api' ? 'cloud_api' : 'mock',
     whatsapp_phone_number_id: map.whatsapp_phone_number_id ?? '',
     whatsapp_access_token: map.whatsapp_access_token ?? '',
@@ -386,21 +867,28 @@ export function getSettings(db: DatabaseSync): SchoolSettings {
     smtp_secure: map.smtp_secure === 'true' ? 'true' : 'false',
     smtp_user: map.smtp_user ?? '',
     smtp_pass: map.smtp_pass ?? '',
-    smtp_from: map.smtp_from ?? 'admissions@greenfieldschool.edu',
+    smtp_from: map.smtp_from ?? tenant?.email ?? 'admissions@schooldesk.local',
   };
 }
 
 export function updateSettings(
   db: DatabaseSync,
+  tenantId: number,
   patch: Partial<SchoolSettings>
 ): SchoolSettings {
   const upsert = db.prepare(
-    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    'INSERT INTO settings (tenant_id, key, value) VALUES (?, ?, ?) ON CONFLICT(tenant_id, key) DO UPDATE SET value = excluded.value'
   );
   const allowedKeys: Array<keyof SchoolSettings> = [
     'school_name',
     'academic_year',
     'currency_symbol',
+    'logo_url',
+    'school_address',
+    'school_phone',
+    'school_email',
+    'school_website',
+    'primary_color',
     'whatsapp_mode',
     'whatsapp_phone_number_id',
     'whatsapp_access_token',
@@ -418,17 +906,39 @@ export function updateSettings(
   for (const key of allowedKeys) {
     const val = patch[key];
     if (val !== undefined) {
-      // Avoid overwriting stored secrets with masked placeholder from UI
       if (
         (key === 'whatsapp_access_token' || key === 'smtp_pass') &&
         val.includes('••••')
       ) {
         continue;
       }
-      upsert.run(key, String(val));
+      upsert.run(tenantId, key, String(val));
     }
   }
-  return getSettings(db);
+
+  // Keep tenant profile fields in sync with settings
+  const current = getTenantById(db, tenantId);
+  if (current) {
+    db.prepare(
+      `UPDATE tenants
+       SET name = ?, academic_year = ?, currency_symbol = ?, logo_url = ?,
+           address = ?, phone = ?, email = ?, website = ?, primary_color = ?
+       WHERE id = ?`
+    ).run(
+      patch.school_name?.trim() || current.name,
+      patch.academic_year?.trim() || current.academic_year,
+      patch.currency_symbol?.trim() || current.currency_symbol,
+      patch.logo_url !== undefined ? patch.logo_url : current.logo_url,
+      patch.school_address !== undefined ? patch.school_address.trim() : current.address,
+      patch.school_phone !== undefined ? patch.school_phone.trim() : current.phone,
+      patch.school_email !== undefined ? patch.school_email.trim() : current.email,
+      patch.school_website !== undefined ? patch.school_website.trim() : current.website,
+      patch.primary_color?.trim() || current.primary_color,
+      tenantId
+    );
+  }
+
+  return getSettings(db, tenantId);
 }
 
 export function maskSettings(settings: SchoolSettings): SchoolSettings {
