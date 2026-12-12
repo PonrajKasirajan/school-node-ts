@@ -163,7 +163,7 @@ function showAppShell() {
   const loginEl = document.getElementById('login-screen');
   const shellEl = document.getElementById('app-shell');
   if (loginEl) loginEl.style.display = 'none';
-  if (shellEl) shellEl.style.display = 'grid';
+  if (shellEl) shellEl.style.display = 'flex';
 }
 
 function applyLoginBrand(tenant) {
@@ -4174,6 +4174,10 @@ function bindEvents() {
   });
 
   document.getElementById('rep-export-csv-btn').addEventListener('click', () => {
+    if (state.activeReportTab === 'audit') {
+      window.location.href = '/api/audit-logs/export';
+      return;
+    }
     const typeMap = {
       summary: 'fees',
       admissions: 'admissions',

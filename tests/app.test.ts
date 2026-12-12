@@ -65,6 +65,11 @@ describe('SchoolDesk Node.ts API', () => {
     assert.ok(html.includes('SchoolDesk'));
     assert.ok(html.includes('login-screen'));
 
+    const appJsRes = await fetch(`${baseUrl}/app.js`);
+    assert.equal(appJsRes.status, 200);
+    const appJs = await appJsRes.text();
+    assert.ok(appJs.includes("shellEl.style.display = 'flex'"));
+
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthRes.status, 200);
     const health = (await healthRes.json()) as { ok: boolean };
