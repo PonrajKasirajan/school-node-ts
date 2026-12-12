@@ -27,6 +27,7 @@ function makeSvgLogoDataUri(bg: string, label: string, accent: string): string {
 
 export const DEFAULT_GREENFIELD_LOGO = makeSvgLogoDataUri('#2563eb', 'GF', '#93c5fd');
 export const DEFAULT_BUTTERFLY_LOGO = makeSvgLogoDataUri('#db2777', 'BK', '#fbcfe8');
+export const DEFAULT_DEMO_LOGO = makeSvgLogoDataUri('#0284c7', 'DM', '#bae6fd');
 
 export function sanitizeSafeUrl(
   raw: string | undefined,
@@ -705,6 +706,32 @@ function seedDefaults(db: DatabaseSync): void {
     );
   }
 
+  // Ensure isolated Demo Sandbox tenant exists for safe public exploration
+  const demoExists = db.prepare('SELECT id FROM tenants WHERE slug = ?').get('demo') as
+    | { id: number }
+    | undefined;
+  if (!demoExists) {
+    db.prepare(
+      `INSERT INTO tenants (
+        slug, name, tagline, academic_year, currency_symbol, logo_url,
+        address, phone, email, website, primary_color, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'demo',
+      'Demo International School',
+      'Live Interactive ERP Sandbox',
+      '2026-2027',
+      '₹',
+      DEFAULT_DEMO_LOGO,
+      '100 Campus Innovation Drive, Demo City 500001',
+      '+91 90000 12345',
+      'demo@schooldesk.local',
+      'https://schooldesk-node-ts.onrender.com/?tenant=demo',
+      '#0284c7',
+      now
+    );
+  }
+
   const allTenants = db.prepare('SELECT * FROM tenants ORDER BY id ASC').all() as unknown as Tenant[];
   for (const t of allTenants) {
     seedTenantDefaultSettings(db, t);
@@ -712,6 +739,7 @@ function seedDefaults(db: DatabaseSync): void {
 
   const greenfield = allTenants.find((t) => t.slug === 'schooldesk-node-ts') ?? allTenants[0];
   const butterfly = allTenants.find((t) => t.slug === 'butterfly-kids');
+  const demoTenant = allTenants.find((t) => t.slug === 'demo');
 
   const gfFs = db
     .prepare('SELECT COUNT(*) AS cnt FROM fee_structures WHERE tenant_id = ?')
@@ -729,14 +757,24 @@ function seedDefaults(db: DatabaseSync): void {
     }
   }
 
-  seedDefaultUsers(db, greenfield, butterfly ?? null);
-  seedDefaultErpModules(db, greenfield, butterfly ?? null);
+  if (demoTenant) {
+    const demoFs = db
+      .prepare('SELECT COUNT(*) AS cnt FROM fee_structures WHERE tenant_id = ?')
+      .get(demoTenant.id) as { cnt: number };
+    if (demoFs.cnt === 0) {
+      seedGreenfieldData(db, demoTenant);
+    }
+  }
+
+  seedDefaultUsers(db, greenfield, butterfly ?? null, demoTenant ?? null);
+  seedDefaultErpModules(db, greenfield, butterfly ?? null, demoTenant ?? null);
 }
 
 function seedDefaultErpModules(
   db: DatabaseSync,
   greenfield: Tenant,
-  butterfly: Tenant | null
+  butterfly: Tenant | null,
+  demoTenant: Tenant | null
 ): void {
   const existingStaff = db
     .prepare('SELECT COUNT(*) AS cnt FROM staff_profiles WHERE tenant_id = ?')
@@ -869,22 +907,86 @@ function seedDefaultErpModules(
       );
     }
   }
+
+  if (demoTenant) {
+    const demoStaffCnt = db
+      .prepare('SELECT COUNT(*) AS cnt FROM staff_profiles WHERE tenant_id = ?')
+      .get(demoTenant.id) as { cnt: number };
+    if (demoStaffCnt.cnt === 0) {
+      const insDemo = db.prepare(`
+        INSERT OR IGNORE INTO staff_profiles (
+          tenant_id, emp_code, full_name, designation, department, role, phone, email,
+          qualification, subjects, assigned_grade, joining_date, monthly_salary, status,
+          left_date, leaving_reason, relieving_no, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      insDemo.run(
+        demoTenant.id, 'EMP-2026-0001', 'Demo School Admin', 'Campus Administrator', 'Administration', 'admin',
+        '9000012345', 'demo@schooldesk.local', 'MBA, B.Ed.', 'Operations & Admissions', '',
+        '2023-06-01', 55000, 'active', '', '', '', 'Interactive sandbox admin', now, now
+      );
+      insDemo.run(
+        demoTenant.id, 'EMP-2026-0002', 'Demo Class Teacher', 'Grade 5 Coordinator', 'Teaching', 'teacher',
+        '9000012346', 'demo.teacher@schooldesk.local', 'M.Sc., B.Ed.', 'Mathematics, Science', 'Grade 5',
+        '2024-06-01', 38000, 'active', '', '', '', 'Demo teacher', now, now
+      );
+    }
+    const demoNoticeCnt = db.prepare('SELECT COUNT(*) AS cnt FROM school_notices WHERE tenant_id = ?').get(demoTenant.id) as { cnt: number };
+    if (demoNoticeCnt.cnt === 0) {
+      db.prepare(
+        'INSERT INTO school_notices (tenant_id, title, category, target_grade, event_date, body, is_pinned, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        demoTenant.id, 'Welcome to SchoolDesk Demo Sandbox', 'general', '', '2026-12-15',
+        'Feel free to add students, mark attendance, enter exam marks, collect fee receipts, and test WhatsApp/Email notifications.',
+        1, 'Demo Admin', now
+      );
+    }
+    const demoTtCnt = db.prepare('SELECT COUNT(*) AS cnt FROM class_timetable WHERE tenant_id = ?').get(demoTenant.id) as { cnt: number };
+    if (demoTtCnt.cnt === 0) {
+      db.prepare(
+        'INSERT OR IGNORE INTO class_timetable (tenant_id, grade, day_of_week, period_no, start_time, end_time, subject, teacher_name, room_no) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run(demoTenant.id, 'Grade 5', 'Monday', 1, '09:00', '09:45', 'Mathematics', 'Demo Class Teacher', 'Room 101');
+    }
+  }
 }
 
 function seedDefaultUsers(
   db: DatabaseSync,
   greenfield: Tenant,
-  butterfly: Tenant | null
+  butterfly: Tenant | null,
+  demoTenant: Tenant | null
 ): void {
-  const userCount = db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as { cnt: number };
-  if (userCount.cnt > 0) return;
-
   const now = new Date().toISOString();
   const insertUser = db.prepare(`
     INSERT OR IGNORE INTO users (
       tenant_id, username, full_name, email, role, password_hash, is_active, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)
   `);
+
+  // Always ensure isolated Demo Sandbox accounts exist (safe on existing DBs too)
+  if (demoTenant) {
+    insertUser.run(
+      demoTenant.id,
+      'demo',
+      'Demo Admin User',
+      'demo@schooldesk.local',
+      'admin',
+      hashPassword('Demo@123'),
+      now
+    );
+    insertUser.run(
+      demoTenant.id,
+      'demo.teacher',
+      'Demo Teacher User',
+      'demo.teacher@schooldesk.local',
+      'teacher',
+      hashPassword('Teacher@123'),
+      now
+    );
+  }
+
+  const hasCoreUsers = db.prepare("SELECT 1 FROM users WHERE username = 'superadmin'").get();
+  if (hasCoreUsers) return;
 
   // Global Super Admin (only role allowed to create/manage school tenants)
   const initialSuperPw = process.env.SUPER_ADMIN_PASSWORD?.trim() || 'SuperAdmin@123';

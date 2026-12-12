@@ -1216,4 +1216,62 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(stu360Super.fees_redacted, false);
     assert.ok(stu360Super.invoices.length >= 1);
   });
+
+  it('provides isolated Demo International School accounts (demo & demo.teacher) safely', async () => {
+    // 1-click Demo Sandbox endpoint logs into isolated 'demo' tenant as admin or teacher
+    const demoAdminRes = await fetch(`${baseUrl}/api/auth/demo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    });
+    assert.equal(demoAdminRes.status, 200);
+    const demoAdmin = (await demoAdminRes.json()) as {
+      token: string;
+      user: { username: string; role: string };
+      tenant: { slug: string; name: string };
+    };
+    assert.equal(demoAdmin.user.username, 'demo');
+    assert.equal(demoAdmin.user.role, 'admin');
+    assert.equal(demoAdmin.tenant.slug, 'demo');
+    assert.equal(demoAdmin.tenant.name, 'Demo International School');
+
+    // Manual login with demo / Demo@123 also works
+    const manualDemo = await loginAs('demo', 'Demo@123');
+    assert.equal(manualDemo.status, 200);
+    assert.equal(manualDemo.body.tenant?.slug, 'demo');
+
+    // Demo Teacher login
+    const demoTeacherRes = await fetch(`${baseUrl}/api/auth/demo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'teacher' }),
+    });
+    assert.equal(demoTeacherRes.status, 200);
+    const demoTeacher = (await demoTeacherRes.json()) as {
+      user: { username: string; role: string };
+      tenant: { slug: string };
+    };
+    assert.equal(demoTeacher.user.username, 'demo.teacher');
+    assert.equal(demoTeacher.user.role, 'teacher');
+    assert.equal(demoTeacher.tenant.slug, 'demo');
+
+    // Demo account CANNOT create tenants or access Greenfield/Butterfly Kids tenants (403)
+    const demoTenantDeny = await apiFetch(
+      '/api/tenants',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Rogue School' }),
+      },
+      demoAdmin.token
+    );
+    assert.equal(demoTenantDeny.status, 403);
+
+    const demoCrossDeny = await apiFetch(
+      '/api/admissions',
+      { headers: { 'X-Tenant-ID': '1' } },
+      demoAdmin.token
+    );
+    assert.equal(demoCrossDeny.status, 403);
+  });
 });

@@ -150,6 +150,13 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
   router.add('GET', '/api/auth/context', ({ res, tenant }) => {
     sendJson(res, 200, {
       demo_login_enabled: process.env.ENABLE_DEMO_LOGIN === 'true',
+      demo_sandbox_enabled: process.env.DISABLE_DEMO_SANDBOX !== 'true',
+      demo_account: {
+        username: 'demo',
+        teacher_username: 'demo.teacher',
+        tenant_slug: 'demo',
+        tenant_name: 'Demo International School',
+      },
       tenant: {
         id: tenant.id,
         slug: tenant.slug,
@@ -163,6 +170,32 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
         website: tenant.website,
         primary_color: tenant.primary_color,
       },
+    });
+  });
+
+  router.add('POST', '/api/auth/demo', ({ res, body, clientIp, isSecure }) => {
+    if (process.env.DISABLE_DEMO_SANDBOX === 'true') {
+      throw new Error('Forbidden: Demo sandbox login is disabled');
+    }
+    const requestedRole = String(body.role ?? 'admin').toLowerCase();
+    const demoUser = requestedRole === 'teacher' ? 'demo.teacher' : 'demo';
+    const demoPw = requestedRole === 'teacher' ? 'Teacher@123' : 'Demo@123';
+    const { token, user } = authenticateUser(db, demoUser, demoPw, clientIp);
+    const activeTenant = user.tenant_id ? getTenantById(db, user.tenant_id) : null;
+    res.setHeader('Set-Cookie', buildSessionCookie(token, 7 * 86400, isSecure));
+    recordAudit(db, {
+      tenantId: user.tenant_id ?? activeTenant?.id ?? null,
+      user,
+      action: 'DEMO_LOGIN',
+      entityType: 'session',
+      summary: `Signed into isolated Demo Sandbox (${user.username}) from ${clientIp}`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 200, {
+      token,
+      user,
+      permissions: getPermissionsForRole(user.role),
+      tenant: activeTenant,
     });
   });
 

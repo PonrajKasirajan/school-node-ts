@@ -209,6 +209,11 @@ async function loadAuthContext() {
     addrEl.textContent = details;
   }
 
+  const sandboxBox = document.getElementById('demo-sandbox-box');
+  if (sandboxBox) {
+    sandboxBox.style.display = ctx.demo_sandbox_enabled !== false ? 'block' : 'none';
+  }
+
   const demoBox = document.getElementById('login-demo-box');
   const demoWrap = document.getElementById('demo-role-buttons');
   if (demoBox && demoWrap) {
@@ -232,6 +237,28 @@ async function loadAuthContext() {
     } else {
       demoBox.style.display = 'none';
       demoWrap.innerHTML = '';
+    }
+  }
+}
+
+async function launchDemoSandbox(role) {
+  const errEl = document.getElementById('login-error');
+  if (errEl) {
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+  }
+  try {
+    const res = await api('/api/auth/demo', {
+      method: 'POST',
+      body: JSON.stringify({ role }),
+    });
+    await handleAuthSuccess(res);
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.style.display = 'block';
+    } else {
+      toast(err.message, 'error');
     }
   }
 }
@@ -4194,6 +4221,9 @@ function bindEvents() {
   if (newStaffBtn) {
     newStaffBtn.addEventListener('click', openNewStaffModal);
   }
+
+  document.getElementById('demo-admin-btn')?.addEventListener('click', () => launchDemoSandbox('admin'));
+  document.getElementById('demo-teacher-btn')?.addEventListener('click', () => launchDemoSandbox('teacher'));
 
   document.querySelectorAll('[data-adm-tab]').forEach((tab) => {
     tab.addEventListener('click', async () => {
