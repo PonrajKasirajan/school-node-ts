@@ -17,22 +17,32 @@ import {
 } from '../services/admissions.ts';
 import {
   createExam,
+  createHomework,
+  createNotice,
   createStaffProfile,
   deleteExam,
+  deleteHomework,
+  deleteNotice,
   deleteStaffProfile,
+  deleteTimetableSlot,
   getExamMarksSheet,
   getStaffAttendanceSheet,
   getStudentAttendanceSheet,
   getStudentAttendanceSummary,
+  getStudentProfile360,
   getStudentReportCard,
   listExams,
+  listHomework,
+  listNotices,
   listStaffProfiles,
+  listTimetable,
   markStaffLeft,
   rejoinStaffProfile,
   saveExamMarks,
   saveStaffAttendance,
   saveStudentAttendance,
   updateStaffProfile,
+  upsertTimetableSlot,
 } from '../services/erp.ts';
 import {
   SESSION_COOKIE_NAME,
@@ -1170,6 +1180,123 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     requirePermission(user!, 'exams:read');
     const studentId = parseId(params.id);
     sendJson(res, 200, getStudentReportCard(db, tenant.id, studentId));
+  });
+
+  router.add('GET', '/api/students/:id/profile360', ({ res, tenant, user, params }) => {
+    requirePermission(user!, 'admissions:read');
+    const studentId = parseId(params.id);
+    sendJson(
+      res,
+      200,
+      getStudentProfile360(db, tenant.id, studentId, hasPermission(user!.role, 'fees:read'))
+    );
+  });
+
+  // Timetable, Homework & Notices
+  router.add('GET', '/api/timetable', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'exams:read');
+    const grade = url.searchParams.get('grade') || undefined;
+    sendJson(res, 200, { slots: listTimetable(db, tenant.id, grade) });
+  });
+
+  router.add('POST', '/api/timetable', ({ res, tenant, user, body }) => {
+    requirePermission(user!, 'exams:write');
+    const slot = upsertTimetableSlot(db, tenant.id, {
+      grade: String(body.grade ?? ''),
+      day_of_week: String(body.day_of_week ?? ''),
+      period_no: Number(body.period_no),
+      start_time: body.start_time ? String(body.start_time) : '',
+      end_time: body.end_time ? String(body.end_time) : '',
+      subject: String(body.subject ?? ''),
+      teacher_name: body.teacher_name ? String(body.teacher_name) : '',
+      room_no: body.room_no ? String(body.room_no) : '',
+    });
+    sendJson(res, 201, { slot });
+  });
+
+  router.add('DELETE', '/api/timetable/:id', ({ res, tenant, user, params }) => {
+    requirePermission(user!, 'exams:write');
+    const id = parseId(params.id);
+    const deleted = deleteTimetableSlot(db, tenant.id, id);
+    if (!deleted) {
+      sendJson(res, 404, { error: 'Timetable slot not found' });
+      return;
+    }
+    sendJson(res, 200, { deleted: true });
+  });
+
+  router.add('GET', '/api/homework', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'exams:read');
+    const grade = url.searchParams.get('grade') || undefined;
+    sendJson(res, 200, { homework: listHomework(db, tenant.id, grade) });
+  });
+
+  router.add('POST', '/api/homework', ({ res, tenant, user, body }) => {
+    requirePermission(user!, 'exams:write');
+    const item = createHomework(db, tenant.id, {
+      grade: String(body.grade ?? ''),
+      subject: String(body.subject ?? ''),
+      title: String(body.title ?? ''),
+      description: body.description ? String(body.description) : '',
+      due_date: body.due_date ? String(body.due_date) : undefined,
+      assigned_by: user!.full_name,
+    });
+    sendJson(res, 201, { homework: item });
+  });
+
+  router.add('DELETE', '/api/homework/:id', ({ res, tenant, user, params }) => {
+    requirePermission(user!, 'exams:write');
+    const id = parseId(params.id);
+    const deleted = deleteHomework(db, tenant.id, id);
+    if (!deleted) {
+      sendJson(res, 404, { error: 'Homework item not found' });
+      return;
+    }
+    sendJson(res, 200, { deleted: true });
+  });
+
+  router.add('GET', '/api/notices', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'admissions:read');
+    const category = url.searchParams.get('category') || undefined;
+    sendJson(res, 200, { notices: listNotices(db, tenant.id, category) });
+  });
+
+  router.add('POST', '/api/notices', ({ res, tenant, user, body, clientIp }) => {
+    if (!hasPermission(user!.role, 'admissions:write') && !hasPermission(user!.role, 'exams:write')) {
+      throw new Error(`Forbidden: Role "${user!.role}" cannot post school notices`);
+    }
+    const notice = createNotice(db, tenant.id, {
+      title: String(body.title ?? ''),
+      category: (body.category as 'general' | 'holiday' | 'exam' | 'ptm' | 'event') || 'general',
+      target_grade: body.target_grade ? String(body.target_grade) : '',
+      event_date: body.event_date ? String(body.event_date) : '',
+      body: String(body.body ?? ''),
+      is_pinned: body.is_pinned !== false,
+      created_by: user!.full_name,
+    });
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'NOTICE_POSTED',
+      entityType: 'notice',
+      entityId: notice.id,
+      summary: `Posted ${notice.category} notice "${notice.title}"`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 201, { notice });
+  });
+
+  router.add('DELETE', '/api/notices/:id', ({ res, tenant, user, params }) => {
+    if (!hasPermission(user!.role, 'admissions:write') && !hasPermission(user!.role, 'exams:write')) {
+      throw new Error(`Forbidden: Role "${user!.role}" cannot delete school notices`);
+    }
+    const id = parseId(params.id);
+    const deleted = deleteNotice(db, tenant.id, id);
+    if (!deleted) {
+      sendJson(res, 404, { error: 'Notice not found' });
+      return;
+    }
+    sendJson(res, 200, { deleted: true });
   });
 
   // Reports

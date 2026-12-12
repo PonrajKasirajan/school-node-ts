@@ -1,16 +1,19 @@
 import { DatabaseSync } from 'node:sqlite';
 import { getSettings } from '../db.ts';
-import {
-  SCHOOL_GRADES,
-  type Admission,
-  type AttendanceStatus,
-  type Exam,
-  type ExamMark,
-  type StaffAttendance,
-  type StaffProfile,
-  type StaffRole,
-  type StudentAttendance,
+import type {
+  Admission,
+  AttendanceStatus,
+  Exam,
+  ExamMark,
+  HomeworkItem,
+  SchoolNotice,
+  StaffAttendance,
+  StaffProfile,
+  StaffRole,
+  StudentAttendance,
+  TimetableSlot,
 } from '../types.ts';
+import { SCHOOL_GRADES } from '../types.ts';
 import { isValidEmail, sendEmailMessage } from './email.ts';
 import { formatSchoolSignature, sendWhatsAppMessage } from './whatsapp.ts';
 
@@ -827,5 +830,268 @@ export function getStudentReportCard(db: DatabaseSync, tenantId: number, admissi
       attendance_pct:
         att.total_days > 0 ? Number(((att.attended_days / att.total_days) * 100).toFixed(1)) : null,
     },
+  };
+}
+
+/* ================= CLASS TIMETABLE, HOMEWORK & NOTICES ================= */
+const VALID_DAYS = new Set(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']);
+
+export function listTimetable(
+  db: DatabaseSync,
+  tenantId: number,
+  grade?: string
+): TimetableSlot[] {
+  if (grade) {
+    return db
+      .prepare(
+        `SELECT * FROM class_timetable
+         WHERE tenant_id = ? AND grade = ?
+         ORDER BY CASE day_of_week
+           WHEN 'Monday' THEN 1 WHEN 'Tuesday' THEN 2 WHEN 'Wednesday' THEN 3
+           WHEN 'Thursday' THEN 4 WHEN 'Friday' THEN 5 WHEN 'Saturday' THEN 6 ELSE 7 END,
+           period_no ASC`
+      )
+      .all(tenantId, grade) as unknown as TimetableSlot[];
+  }
+  return db
+    .prepare(
+      `SELECT * FROM class_timetable
+       WHERE tenant_id = ?
+       ORDER BY grade ASC, period_no ASC`
+    )
+    .all(tenantId) as unknown as TimetableSlot[];
+}
+
+export function upsertTimetableSlot(
+  db: DatabaseSync,
+  tenantId: number,
+  input: {
+    grade: string;
+    day_of_week: string;
+    period_no: number;
+    start_time?: string;
+    end_time?: string;
+    subject: string;
+    teacher_name?: string;
+    room_no?: string;
+  }
+): TimetableSlot {
+  const grade = (input.grade ?? '').trim();
+  const day = (input.day_of_week ?? '').trim();
+  const subject = (input.subject ?? '').trim();
+  const periodNo = Number(input.period_no);
+  if (!grade || !(SCHOOL_GRADES as readonly string[]).includes(grade)) {
+    throw new Error('Please select a valid grade from the dropdown');
+  }
+  if (!VALID_DAYS.has(day)) {
+    throw new Error('Day must be Monday through Saturday');
+  }
+  if (!Number.isInteger(periodNo) || periodNo < 1 || periodNo > 10) {
+    throw new Error('Period number must be between 1 and 10');
+  }
+  if (!subject) {
+    throw new Error('Subject is required');
+  }
+
+  db.prepare(
+    `INSERT INTO class_timetable (
+      tenant_id, grade, day_of_week, period_no, start_time, end_time, subject, teacher_name, room_no
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(tenant_id, grade, day_of_week, period_no) DO UPDATE SET
+      start_time = excluded.start_time,
+      end_time = excluded.end_time,
+      subject = excluded.subject,
+      teacher_name = excluded.teacher_name,
+      room_no = excluded.room_no`
+  ).run(
+    tenantId,
+    grade,
+    day,
+    periodNo,
+    (input.start_time ?? '').trim(),
+    (input.end_time ?? '').trim(),
+    subject,
+    (input.teacher_name ?? '').trim(),
+    (input.room_no ?? '').trim()
+  );
+
+  return db
+    .prepare(
+      'SELECT * FROM class_timetable WHERE tenant_id = ? AND grade = ? AND day_of_week = ? AND period_no = ?'
+    )
+    .get(tenantId, grade, day, periodNo) as unknown as TimetableSlot;
+}
+
+export function deleteTimetableSlot(db: DatabaseSync, tenantId: number, id: number): boolean {
+  const info = db
+    .prepare('DELETE FROM class_timetable WHERE id = ? AND tenant_id = ?')
+    .run(id, tenantId);
+  return info.changes > 0;
+}
+
+export function listHomework(
+  db: DatabaseSync,
+  tenantId: number,
+  grade?: string
+): HomeworkItem[] {
+  if (grade) {
+    return db
+      .prepare('SELECT * FROM homework WHERE tenant_id = ? AND grade = ? ORDER BY due_date ASC, id DESC')
+      .all(tenantId, grade) as unknown as HomeworkItem[];
+  }
+  return db
+    .prepare('SELECT * FROM homework WHERE tenant_id = ? ORDER BY due_date ASC, id DESC')
+    .all(tenantId) as unknown as HomeworkItem[];
+}
+
+export function createHomework(
+  db: DatabaseSync,
+  tenantId: number,
+  input: {
+    grade: string;
+    subject: string;
+    title: string;
+    description?: string;
+    due_date?: string;
+    assigned_by?: string;
+  }
+): HomeworkItem {
+  const grade = (input.grade ?? '').trim();
+  const subject = (input.subject ?? '').trim();
+  const title = (input.title ?? '').trim();
+  if (!grade || !(SCHOOL_GRADES as readonly string[]).includes(grade)) {
+    throw new Error('Please select a valid grade');
+  }
+  if (!subject || !title) {
+    throw new Error('Subject and homework title are required');
+  }
+  const dueDate = (input.due_date ?? '').trim() || new Date(Date.now() + 86400_000).toISOString().slice(0, 10);
+  const now = new Date().toISOString();
+  const info = db
+    .prepare(
+      `INSERT INTO homework (tenant_id, grade, subject, title, description, due_date, assigned_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(tenantId, grade, subject, title, (input.description ?? '').trim(), dueDate, input.assigned_by ?? '', now);
+
+  return db
+    .prepare('SELECT * FROM homework WHERE id = ? AND tenant_id = ?')
+    .get(Number(info.lastInsertRowid), tenantId) as unknown as HomeworkItem;
+}
+
+export function deleteHomework(db: DatabaseSync, tenantId: number, id: number): boolean {
+  const info = db.prepare('DELETE FROM homework WHERE id = ? AND tenant_id = ?').run(id, tenantId);
+  return info.changes > 0;
+}
+
+export function listNotices(
+  db: DatabaseSync,
+  tenantId: number,
+  category?: string
+): SchoolNotice[] {
+  if (category) {
+    return db
+      .prepare('SELECT * FROM school_notices WHERE tenant_id = ? AND category = ? ORDER BY is_pinned DESC, id DESC')
+      .all(tenantId, category) as unknown as SchoolNotice[];
+  }
+  return db
+    .prepare('SELECT * FROM school_notices WHERE tenant_id = ? ORDER BY is_pinned DESC, id DESC')
+    .all(tenantId) as unknown as SchoolNotice[];
+}
+
+export function createNotice(
+  db: DatabaseSync,
+  tenantId: number,
+  input: {
+    title: string;
+    category?: 'general' | 'holiday' | 'exam' | 'ptm' | 'event';
+    target_grade?: string;
+    event_date?: string;
+    body: string;
+    is_pinned?: boolean;
+    created_by?: string;
+  }
+): SchoolNotice {
+  const title = (input.title ?? '').trim();
+  const body = (input.body ?? '').trim();
+  if (!title || !body) {
+    throw new Error('Notice title and message body are required');
+  }
+  const validCategories = new Set(['general', 'holiday', 'exam', 'ptm', 'event']);
+  const category = validCategories.has(input.category ?? 'general') ? input.category! : 'general';
+  const targetGrade = (input.target_grade ?? '').trim();
+  if (targetGrade && !(SCHOOL_GRADES as readonly string[]).includes(targetGrade)) {
+    throw new Error(`Invalid target grade "${targetGrade}"`);
+  }
+
+  const now = new Date().toISOString();
+  const info = db
+    .prepare(
+      `INSERT INTO school_notices (
+        tenant_id, title, category, target_grade, event_date, body, is_pinned, created_by, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      tenantId,
+      title,
+      category,
+      targetGrade,
+      (input.event_date ?? '').trim(),
+      body,
+      input.is_pinned === false ? 0 : 1,
+      input.created_by ?? '',
+      now
+    );
+
+  return db
+    .prepare('SELECT * FROM school_notices WHERE id = ? AND tenant_id = ?')
+    .get(Number(info.lastInsertRowid), tenantId) as unknown as SchoolNotice;
+}
+
+export function deleteNotice(db: DatabaseSync, tenantId: number, id: number): boolean {
+  const info = db.prepare('DELETE FROM school_notices WHERE id = ? AND tenant_id = ?').run(id, tenantId);
+  return info.changes > 0;
+}
+
+export function getStudentProfile360(
+  db: DatabaseSync,
+  tenantId: number,
+  admissionId: number,
+  includeFees: boolean
+) {
+  const reportCard = getStudentReportCard(db, tenantId, admissionId);
+  const invoices = includeFees
+    ? db
+        .prepare(
+          `SELECT *, MAX(0, total_amount - discount_amount - paid_amount) AS balance_amount
+           FROM fee_invoices WHERE tenant_id = ? AND admission_id = ? ORDER BY id DESC`
+        )
+        .all(tenantId, admissionId)
+    : [];
+  const payments = includeFees
+    ? db
+        .prepare(
+          'SELECT * FROM fee_payments WHERE tenant_id = ? AND admission_id = ? ORDER BY paid_at DESC LIMIT 10'
+        )
+        .all(tenantId, admissionId)
+    : [];
+  const messages = db
+    .prepare(
+      'SELECT * FROM whatsapp_messages WHERE tenant_id = ? AND admission_id = ? ORDER BY sent_at DESC LIMIT 8'
+    )
+    .all(tenantId, admissionId);
+  const emails = db
+    .prepare(
+      'SELECT * FROM email_messages WHERE tenant_id = ? AND admission_id = ? ORDER BY sent_at DESC LIMIT 8'
+    )
+    .all(tenantId, admissionId);
+
+  return {
+    ...reportCard,
+    invoices,
+    payments,
+    messages,
+    emails,
+    fees_redacted: !includeFees,
   };
 }

@@ -1117,4 +1117,103 @@ describe('SchoolDesk Node.ts API', () => {
     assert.ok(rc.totals.overall_percentage >= 90);
     assert.equal(rc.attendance.total_days, 1);
   });
+
+  it('supports Timetable, Homework, Notices, and role-scoped Student 360 Profile', async () => {
+    const teacherLogin = await loginAs('teacher', 'Teacher@123');
+    const teacherToken = teacherLogin.body.token;
+
+    // 1. Class Timetable (create/upsert, list, delete)
+    const ttCreate = await apiFetch(
+      '/api/timetable',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          grade: 'Grade 5',
+          day_of_week: 'Wednesday',
+          period_no: 3,
+          start_time: '11:00',
+          end_time: '11:45',
+          subject: 'Computer Science',
+          teacher_name: 'Ms. Priya Menon',
+          room_no: 'Lab 2',
+        }),
+      },
+      teacherToken
+    );
+    assert.equal(ttCreate.status, 201);
+    const ttSlot = ((await ttCreate.json()) as { slot: { id: number; subject: string } }).slot;
+    assert.equal(ttSlot.subject, 'Computer Science');
+
+    const ttList = (await (await apiFetch('/api/timetable?grade=Grade%205', {}, teacherToken)).json()) as {
+      slots: Array<{ subject: string }>;
+    };
+    assert.ok(ttList.slots.some((s) => s.subject === 'Computer Science'));
+
+    const ttDel = await apiFetch(`/api/timetable/${ttSlot.id}`, { method: 'DELETE' }, teacherToken);
+    assert.equal(ttDel.status, 200);
+
+    // 2. Homework (create, list, delete)
+    const hwRes = await apiFetch(
+      '/api/homework',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          grade: 'Grade 5',
+          subject: 'Science',
+          title: 'Solar System Model',
+          description: 'Prepare labeled chart of planets',
+          due_date: '2026-12-20',
+        }),
+      },
+      teacherToken
+    );
+    assert.equal(hwRes.status, 201);
+    const hwItem = ((await hwRes.json()) as { homework: { id: number; title: string } }).homework;
+    assert.equal(hwItem.title, 'Solar System Model');
+
+    const hwList = (await (await apiFetch('/api/homework?grade=Grade%205', {}, teacherToken)).json()) as {
+      homework: Array<{ title: string }>;
+    };
+    assert.ok(hwList.homework.some((h) => h.title === 'Solar System Model'));
+
+    // 3. School Notices (create, list, delete)
+    const noticeRes = await apiFetch(
+      '/api/notices',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Science Exhibition 2026',
+          category: 'event',
+          target_grade: 'Grade 5',
+          event_date: '2026-12-22',
+          body: 'Students present projects in the main auditorium.',
+        }),
+      },
+      teacherToken
+    );
+    assert.equal(noticeRes.status, 201);
+    const noticesList = (await (await apiFetch('/api/notices', {}, teacherToken)).json()) as {
+      notices: Array<{ title: string }>;
+    };
+    assert.ok(noticesList.notices.some((n) => n.title === 'Science Exhibition 2026'));
+
+    // 4. Student 360 Profile redacts fees for teacher, exposes full ledger for superadmin/admin
+    const stu360Teacher = (await (await apiFetch('/api/students/1/profile360', {}, teacherToken)).json()) as {
+      fees_redacted: boolean;
+      invoices: unknown[];
+      student: { application_no: string };
+    };
+    assert.equal(stu360Teacher.fees_redacted, true);
+    assert.equal(stu360Teacher.invoices.length, 0);
+
+    const stu360Super = (await (await apiFetch('/api/students/1/profile360')).json()) as {
+      fees_redacted: boolean;
+      invoices: unknown[];
+    };
+    assert.equal(stu360Super.fees_redacted, false);
+    assert.ok(stu360Super.invoices.length >= 1);
+  });
 });

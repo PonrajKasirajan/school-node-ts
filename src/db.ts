@@ -370,6 +370,45 @@ function initSchema(db: DatabaseSync): void {
       UNIQUE(tenant_id, exam_id, admission_id)
     );
 
+    CREATE TABLE IF NOT EXISTS class_timetable (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      grade TEXT NOT NULL,
+      day_of_week TEXT NOT NULL,
+      period_no INTEGER NOT NULL,
+      start_time TEXT NOT NULL DEFAULT '',
+      end_time TEXT NOT NULL DEFAULT '',
+      subject TEXT NOT NULL,
+      teacher_name TEXT NOT NULL DEFAULT '',
+      room_no TEXT NOT NULL DEFAULT '',
+      UNIQUE(tenant_id, grade, day_of_week, period_no)
+    );
+
+    CREATE TABLE IF NOT EXISTS homework (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      grade TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      due_date TEXT NOT NULL,
+      assigned_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS school_notices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'general',
+      target_grade TEXT NOT NULL DEFAULT '',
+      event_date TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL,
+      is_pinned INTEGER NOT NULL DEFAULT 1,
+      created_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_admissions_tenant_status ON admissions(tenant_id, status);
     CREATE INDEX IF NOT EXISTS idx_admissions_tenant_grade ON admissions(tenant_id, grade);
     CREATE INDEX IF NOT EXISTS idx_invoices_tenant_admission ON fee_invoices(tenant_id, admission_id);
@@ -384,6 +423,9 @@ function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_stu_att_tenant_date ON student_attendance(tenant_id, attendance_date, grade);
     CREATE INDEX IF NOT EXISTS idx_staff_att_tenant_date ON staff_attendance(tenant_id, attendance_date);
     CREATE INDEX IF NOT EXISTS idx_exams_tenant_grade ON exams(tenant_id, grade);
+    CREATE INDEX IF NOT EXISTS idx_timetable_tenant_grade ON class_timetable(tenant_id, grade, day_of_week);
+    CREATE INDEX IF NOT EXISTS idx_homework_tenant_grade ON homework(tenant_id, grade);
+    CREATE INDEX IF NOT EXISTS idx_notices_tenant_created ON school_notices(tenant_id, created_at);
   `);
 
   if (tableExists(db, 'admissions') && !hasColumn(db, 'admissions', 'academic_batch')) {
@@ -774,6 +816,56 @@ function seedDefaultErpModules(
         butterfly.id, 'EMP-2026-0002', 'Ms. Divya S', 'Montessori Lead Teacher', 'Teaching', 'teacher',
         '9840011225', 'teacher@butterflykids.edu.in', 'NTT, B.Ed.', 'Phonics, Art & Play', 'Nursery',
         '2024-06-01', 30000, 'active', '', '', '', 'Nursery coordinator', now, now
+      );
+    }
+  }
+
+  // Seed sample Timetable, Homework & Notices for both schools
+  const gfTtCnt = db.prepare('SELECT COUNT(*) AS cnt FROM class_timetable WHERE tenant_id = ?').get(greenfield.id) as { cnt: number };
+  if (gfTtCnt.cnt === 0) {
+    const insTt = db.prepare(
+      'INSERT OR IGNORE INTO class_timetable (tenant_id, grade, day_of_week, period_no, start_time, end_time, subject, teacher_name, room_no) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    insTt.run(greenfield.id, 'Grade 5', 'Monday', 1, '09:00', '09:45', 'Mathematics', 'Ms. Priya Menon', 'Room 201');
+    insTt.run(greenfield.id, 'Grade 5', 'Monday', 2, '09:50', '10:35', 'Science', 'Mr. Arvind Rao', 'Lab 1');
+    insTt.run(greenfield.id, 'Grade 5', 'Tuesday', 1, '09:00', '09:45', 'English Literature', 'Mrs. Anita Roy', 'Room 201');
+    insTt.run(greenfield.id, 'Grade 1', 'Monday', 1, '09:00', '09:45', 'English & Phonics', 'Ms. Neha Singh', 'Room 102');
+    insTt.run(greenfield.id, 'Grade 1', 'Monday', 2, '09:50', '10:35', 'Numbers & Logic', 'Ms. Priya Menon', 'Room 102');
+  }
+
+  const gfHwCnt = db.prepare('SELECT COUNT(*) AS cnt FROM homework WHERE tenant_id = ?').get(greenfield.id) as { cnt: number };
+  if (gfHwCnt.cnt === 0) {
+    db.prepare(
+      'INSERT INTO homework (tenant_id, grade, subject, title, description, due_date, assigned_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(
+      greenfield.id, 'Grade 5', 'Mathematics', 'Fractions & Decimals Practice',
+      'Complete Exercise 4.2 questions 1 to 10 in your homework notebook.', '2026-12-18', 'Ms. Priya Menon', now
+    );
+  }
+
+  const gfNoticeCnt = db.prepare('SELECT COUNT(*) AS cnt FROM school_notices WHERE tenant_id = ?').get(greenfield.id) as { cnt: number };
+  if (gfNoticeCnt.cnt === 0) {
+    const insNot = db.prepare(
+      'INSERT INTO school_notices (tenant_id, title, category, target_grade, event_date, body, is_pinned, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    insNot.run(
+      greenfield.id, 'Parent-Teacher Meeting (Term 1 Review)', 'ptm', '', '2026-12-19',
+      'All parents are requested to attend the Term 1 progress review between 9:30 AM and 1:00 PM.', 1, 'Mrs. Kavitha Rao', now
+    );
+    insNot.run(
+      greenfield.id, 'Winter Vacation Schedule', 'holiday', '', '2026-12-24',
+      'School will remain closed for Winter Break from Dec 24 to Jan 2.', 1, 'Greenfield Admin', now
+    );
+  }
+
+  if (butterfly) {
+    const bkNoticeCnt = db.prepare('SELECT COUNT(*) AS cnt FROM school_notices WHERE tenant_id = ?').get(butterfly.id) as { cnt: number };
+    if (bkNoticeCnt.cnt === 0) {
+      db.prepare(
+        'INSERT INTO school_notices (tenant_id, title, category, target_grade, event_date, body, is_pinned, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        butterfly.id, 'Annual Joyful Blossom Day', 'event', 'Nursery', '2026-12-21',
+        'Parents are cordially invited to our Annual Pre-School Cultural Morning at 10:00 AM.', 1, 'Mrs. Sneha Iyer', now
       );
     }
   }

@@ -40,6 +40,7 @@ const state = {
   activeView: 'dashboard',
   activeAdmTab: 'active',
   activeAttTab: 'daily',
+  activeAcadTab: 'timetable',
   activeStaffTab: 'directory',
   activeFeeTab: 'invoices',
   activeReportTab: 'summary',
@@ -258,6 +259,9 @@ function applyRoleUI() {
 
   toggleEl('.nav-item[data-view="attendance"]', hasPerm('attendance:read'));
   toggleEl('.nav-item[data-view="exams"]', hasPerm('exams:read'));
+  toggleEl('.nav-item[data-view="academics"]', hasPerm('exams:read'));
+  toggleEl('#new-tt-slot-btn, #new-hw-btn', hasPerm('exams:write'));
+  toggleEl('#new-notice-btn', hasPerm('admissions:write') || hasPerm('exams:write'));
   toggleEl('.nav-item[data-view="fees"]', hasPerm('fees:read'));
   toggleEl('.nav-item[data-view="staff"]', hasPerm('staff:read') || hasPerm('users:manage'));
   toggleEl('.nav-item[data-view="settings"]', hasPerm('settings:manage'));
@@ -308,7 +312,10 @@ async function handleAuthSuccess(authData) {
 
   const allowedViews = ['dashboard', 'admissions', 'whatsapp', 'email', 'reports'];
   if (hasPerm('attendance:read')) allowedViews.push('attendance');
-  if (hasPerm('exams:read')) allowedViews.push('exams');
+  if (hasPerm('exams:read')) {
+    allowedViews.push('exams');
+    allowedViews.push('academics');
+  }
   if (hasPerm('fees:read')) allowedViews.push('fees');
   if (hasPerm('staff:read') || hasPerm('users:manage')) allowedViews.push('staff');
   if (hasPerm('settings:manage')) allowedViews.push('settings');
@@ -429,6 +436,8 @@ function populateGradeSelects() {
     'att-grade',
     'att-sum-grade',
     'exam-filter-grade',
+    'tt-grade-select',
+    'hw-grade-filter',
   ];
   for (const id of ids) {
     const el = document.getElementById(id);
@@ -436,7 +445,7 @@ function populateGradeSelects() {
     const current = el.value;
     if (id === 'fs-grade') {
       el.innerHTML = '<option value="">Select Class / Grade</option>';
-    } else if (id === 'wa-bc-grade' || id === 'email-bc-grade' || id === 'att-grade') {
+    } else if (id === 'wa-bc-grade' || id === 'email-bc-grade' || id === 'att-grade' || id === 'tt-grade-select') {
       el.innerHTML = '';
     } else {
       el.innerHTML = '<option value="">All Grades</option>';
@@ -449,10 +458,11 @@ function populateGradeSelects() {
 }
 
 const VIEW_META = {
-  dashboard: ['Dashboard', 'Overview of admissions, attendance, fees, staff, and communication'],
+  dashboard: ['Dashboard', 'Executive overview of admissions, attendance, fees, notices, and communication'],
   admissions: ['Students & TC', 'Manage active admissions, academic batches, promotions, and left students / TC register'],
   attendance: ['Student Attendance', 'Daily class roll call, absentee WhatsApp/Email alerts, and attendance reports'],
   exams: ['Exams & Results', 'Schedule exams, enter marks, and print student progress report cards'],
+  academics: ['Timetable, Homework & Notices', 'Weekly class timetable, daily student homework, and campus circular board'],
   fees: ['Fees & Payments', 'Manage grade fee structures, invoices, receipts, and reminders'],
   whatsapp: ['WhatsApp Hub', 'Send individual messages, broadcasts, and view WhatsApp logs'],
   email: ['Email Hub', 'Send individual emails, broadcasts, and view email communication logs'],
@@ -478,6 +488,7 @@ async function switchView(view) {
   else if (view === 'admissions') await loadAdmissions();
   else if (view === 'attendance') await loadAttendanceView();
   else if (view === 'exams') await loadExamsView();
+  else if (view === 'academics') await loadAcademicsView();
   else if (view === 'fees') await loadFeesView();
   else if (view === 'whatsapp') await loadWhatsAppView();
   else if (view === 'email') await loadEmailView();
@@ -700,17 +711,56 @@ function openNewTenantModal() {
 /* ================= DASHBOARD ================= */
 async function loadDashboard() {
   const canFees = hasPerm('fees:read');
-  const [summary, payData, waData] = await Promise.all([
+  const [summary, payData, waData, noticesData] = await Promise.all([
     api('/api/reports/summary'),
     canFees ? api('/api/fees/payments') : Promise.resolve({ payments: [] }),
     api('/api/whatsapp/messages'),
+    api('/api/notices').catch(() => ({ notices: [] })),
   ]);
+
+  const welcomeEl = document.getElementById('dashboard-welcome');
+  if (welcomeEl) {
+    welcomeEl.innerHTML = `
+      <div>
+        <div style="font-size:12px; color:#93c5fd; font-weight:600; text-transform:uppercase; letter-spacing:0.05em;">${esc(state.settings.school_name)} · AY ${esc(state.settings.academic_year)}</div>
+        <h2 style="margin:4px 0 2px; font-size:20px;">Welcome back, ${esc(state.user?.full_name || 'User')}</h2>
+        <div style="font-size:13px; color:#cbd5e1;">Signed in as <strong>${esc(ROLE_LABELS[state.user?.role] || state.user?.role || '')}</strong> · Quick campus operations below</div>
+      </div>
+      <div class="welcome-actions">
+        ${hasPerm('attendance:write') ? `<button type="button" class="btn btn-sm btn-secondary" onclick="switchView('attendance')">Mark Today's Attendance</button>` : ''}
+        ${canFees ? `<button type="button" class="btn btn-sm btn-secondary" onclick="switchView('fees')">Collect / Lookup Fees</button>` : ''}
+        ${hasPerm('admissions:write') ? `<button type="button" class="btn btn-sm btn-primary" onclick="openNewAdmissionModal()">+ New Admission</button>` : ''}
+        <button type="button" class="btn btn-sm btn-secondary" onclick="switchView('academics')">Timetable &amp; Notices</button>
+      </div>`;
+  }
+
+  const noticeBox = document.getElementById('dashboard-notices');
+  if (noticeBox) {
+    const notices = noticesData.notices || [];
+    noticeBox.innerHTML =
+      notices
+        .slice(0, 4)
+        .map(
+          (n) => `
+          <div class="notice-card">
+            <div class="notice-card-head">
+              <strong>${esc(n.title)}</strong>
+              <span class="badge badge-${n.category === 'holiday' ? 'overdue' : n.category === 'exam' ? 'approved' : 'applied'}">${esc(n.category.toUpperCase())}</span>
+            </div>
+            <div style="font-size:12.5px; color:#334155;">${esc(n.body)}</div>
+            <div class="muted" style="margin-top:4px;">${n.event_date ? `Event: ${esc(n.event_date)} · ` : ''}${n.target_grade ? `${esc(n.target_grade)} · ` : 'All Grades · '}Posted by ${esc(n.created_by || 'Admin')}</div>
+          </div>`
+        )
+        .join('') || '<div class="muted">No notices posted yet. Open Timetable & Notices to post an announcement.</div>';
+  }
 
   const kpis = [
     {
       label: 'Total Applications',
       value: summary.admissions.total,
       sub: `${summary.admissions.enrolled} enrolled (${summary.admissions.conversion_rate}% conversion)`,
+      color: '#2563eb',
+      bg: '#eff6ff',
     },
     ...(canFees && summary.fees
       ? [
@@ -718,11 +768,15 @@ async function loadDashboard() {
             label: 'Fees Collected',
             value: fmtMoney(summary.fees.total_collected),
             sub: `${summary.fees.collection_rate}% of ${fmtMoney(summary.fees.net_billed)} net billed`,
+            color: '#15803d',
+            bg: '#dcfce7',
           },
           {
             label: 'Pending Dues',
             value: fmtMoney(summary.fees.total_pending),
             sub: `${summary.fees.overdue_count} overdue (${fmtMoney(summary.fees.overdue_amount)})`,
+            color: '#b45309',
+            bg: '#fef3c7',
           },
         ]
       : []),
@@ -730,11 +784,15 @@ async function loadDashboard() {
       label: 'WhatsApp Sent',
       value: summary.whatsapp.total,
       sub: `${summary.whatsapp.delivered_or_sent} delivered, ${summary.whatsapp.failed} failed`,
+      color: '#16a34a',
+      bg: '#f0fdf4',
     },
     {
       label: 'Emails Sent',
       value: summary.email.total,
       sub: `${summary.email.delivered_or_sent} delivered, ${summary.email.failed} failed`,
+      color: '#7c3aed',
+      bg: '#ede9fe',
     },
   ];
 
@@ -747,7 +805,12 @@ async function loadDashboard() {
     .map(
       (k) => `
       <div class="kpi-card">
-        <div class="kpi-label">${esc(k.label)}</div>
+        <div class="kpi-head">
+          <div class="kpi-label">${esc(k.label)}</div>
+          <div class="kpi-icon-badge" style="background:${k.bg}; color:${k.color};">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20V10M18 20V4M6 20v-4"/></svg>
+          </div>
+        </div>
         <div class="kpi-value">${esc(k.value)}</div>
         <div class="kpi-sub">${esc(k.sub)}</div>
       </div>`
@@ -886,13 +949,14 @@ async function loadAdmissions() {
         }</td>
         <td>
           <div class="btn-group">
-            <button class="btn btn-sm btn-secondary" onclick="openAdmissionDetail(${a.id})">View / Edit</button>
+            <button class="btn btn-sm btn-secondary" onclick="openStudent360Modal(${a.id})" title="Student 360 Profile">Profile</button>
+            <button class="btn btn-sm btn-secondary" onclick="openAdmissionDetail(${a.id})">Edit</button>
             ${
               a.status === 'left'
-                ? `<button class="btn btn-sm btn-secondary" onclick="openTransferCertificateModal(${a.id})" title="Print TC">📜 TC</button>` +
-                  (canWrite ? `<button class="btn btn-sm btn-primary" onclick="rejoinStudent(${a.id})" title="Restore">↩ Rejoin</button>` : '')
-                : `<button class="btn btn-sm btn-whatsapp" onclick="openQuickWhatsAppForStudent(${a.id})" title="Send WhatsApp">💬</button>` +
-                  `<button class="btn btn-sm btn-secondary" onclick="openQuickEmailForStudent(${a.id})" title="Send Email">📧</button>`
+                ? `<button class="btn btn-sm btn-secondary" onclick="openTransferCertificateModal(${a.id})" title="Print TC">TC</button>` +
+                  (canWrite ? `<button class="btn btn-sm btn-primary" onclick="rejoinStudent(${a.id})" title="Restore">Rejoin</button>` : '')
+                : `<button class="btn btn-sm btn-whatsapp" onclick="openQuickWhatsAppForStudent(${a.id})" title="Send WhatsApp">WA</button>` +
+                  `<button class="btn btn-sm btn-secondary" onclick="openQuickEmailForStudent(${a.id})" title="Send Email">Mail</button>`
             }
           </div>
         </td>
@@ -1873,9 +1937,417 @@ window.openReportCardModal = async function (admissionId) {
     </div>
     <div class="form-actions no-print" style="margin-top:14px;">
       <button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>
-      <button type="button" class="btn btn-primary" onclick="printCurrentModal()">🖨 Print Report Card</button>
+      <button type="button" class="btn btn-primary" onclick="printCurrentModal()">Print Report Card</button>
     </div>`
   );
+};
+
+window.openStudent360Modal = async function (admissionId) {
+  const data = await api(`/api/students/${admissionId}/profile360`);
+  const st = data.student;
+  const initials = (st.student_name || 'ST').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
+  const totalDue = (data.invoices || []).reduce((sum, i) => sum + Number(i.balance_amount || 0), 0);
+
+  openModal(
+    `Student 360° Profile — ${st.student_name}`,
+    `<div style="display:flex; justify-content:space-between; align-items:center; gap:14px; padding-bottom:14px; border-bottom:1px solid var(--border); flex-wrap:wrap;">
+      <div style="display:flex; align-items:center; gap:12px;">
+        <div class="brand-mark" style="width:52px; height:52px; font-size:18px; color:#fff;">${esc(initials)}</div>
+        <div>
+          <h3 style="margin:0; font-size:17px;">${esc(st.student_name)}</h3>
+          <div class="muted"><code>${esc(st.application_no)}</code> · ${esc(st.grade)} · Batch ${esc(st.academic_batch || state.settings.academic_year)}</div>
+          <div class="muted">Parent: ${esc(st.parent_name)} (${esc(st.parent_phone)})</div>
+        </div>
+      </div>
+      <div class="btn-group">
+        <button type="button" class="btn btn-sm btn-secondary" onclick="openStudentIdCardModal(${st.id})">ID Card</button>
+        <button type="button" class="btn btn-sm btn-secondary" onclick="openReportCardModal(${st.id})">Report Card</button>
+        <button type="button" class="btn btn-sm btn-primary" onclick="openAdmissionDetail(${st.id})">Edit / Actions</button>
+      </div>
+    </div>
+    <div class="grid-2" style="margin-top:14px;">
+      <div style="padding:12px; border:1px solid var(--border); border-radius:8px; background:#f8fafc;">
+        <div class="muted" style="font-weight:700;">ATTENDANCE</div>
+        <div style="font-size:20px; font-weight:700; margin-top:4px;">${data.attendance.attendance_pct !== null ? `${data.attendance.attendance_pct}%` : 'N/A'}</div>
+        <div class="muted">${data.attendance.attended_days}/${data.attendance.total_days} days attended</div>
+      </div>
+      <div style="padding:12px; border:1px solid var(--border); border-radius:8px; background:#f8fafc;">
+        <div class="muted" style="font-weight:700;">ACADEMICS</div>
+        <div style="font-size:20px; font-weight:700; margin-top:4px;">${data.totals.total_max > 0 ? `${data.totals.overall_percentage}% (${esc(data.totals.overall_grade)})` : 'No Exams Yet'}</div>
+        <div class="muted">${data.subjects.length} graded assessment(s)</div>
+      </div>
+    </div>
+    ${
+      !data.fees_redacted
+        ? `<div style="margin-top:14px; padding:12px; border:1px solid var(--border); border-radius:8px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <strong>Fee Summary (${data.invoices.length} invoices)</strong>
+              <span class="badge badge-${totalDue > 0 ? 'overdue' : 'paid'}">${totalDue > 0 ? `Pending: ${fmtMoney(totalDue)}` : 'All Dues Cleared'}</span>
+            </div>
+            ${
+              data.invoices.slice(0, 5).map((i) => `<div style="display:flex; justify-content:space-between; font-size:12.5px; padding:3px 0; border-bottom:1px solid #f1f5f9;"><span>${esc(i.title)}</span><span><strong>${fmtMoney(i.balance_amount)}</strong> due</span></div>`).join('') ||
+              '<div class="muted">No invoices generated</div>'
+            }
+          </div>`
+        : ''
+    }`
+  );
+};
+
+window.openStudentIdCardModal = async function (admissionId) {
+  const data = await api(`/api/admissions/${admissionId}`);
+  const a = data.admission;
+  const s = state.settings;
+  const accent = s.primary_color || '#2563eb';
+  const initials = (a.student_name || 'ST').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
+  openModal(
+    `Student ID Card — ${a.application_no}`,
+    `<div style="max-width:360px; margin:0 auto; border:2px solid ${esc(accent)}; border-radius:14px; overflow:hidden; background:#fff; box-shadow:0 8px 24px rgba(0,0,0,0.12);">
+      <div style="background:${esc(accent)}; color:#fff; padding:14px; display:flex; align-items:center; gap:10px;">
+        ${s.logo_url ? `<img src="${esc(s.logo_url)}" style="width:40px;height:40px;object-fit:cover;border-radius:8px;background:#fff;" alt="Logo"/>` : ''}
+        <div>
+          <div style="font-weight:700; font-size:14px;">${esc(s.school_name)}</div>
+          <div style="font-size:11px; opacity:0.9;">STUDENT IDENTITY CARD · AY ${esc(a.academic_batch || s.academic_year)}</div>
+        </div>
+      </div>
+      <div style="padding:16px; display:flex; gap:14px; align-items:center;">
+        <div style="width:70px; height:84px; border-radius:10px; border:1px solid #cbd5e1; background:#f1f5f9; display:grid; place-items:center; font-size:22px; font-weight:700; color:#334155; flex-shrink:0;">${esc(initials)}</div>
+        <div style="font-size:12.5px; line-height:1.55;">
+          <div style="font-size:16px; font-weight:700; color:#0f172a;">${esc(a.student_name)}</div>
+          <div><strong>ID:</strong> <code>${esc(a.application_no)}</code></div>
+          <div><strong>Class:</strong> ${esc(a.grade)}</div>
+          <div><strong>Parent:</strong> ${esc(a.parent_name)}</div>
+          <div><strong>Phone:</strong> ${esc(a.parent_phone)}</div>
+        </div>
+      </div>
+      <div style="padding:10px 14px; background:#f8fafc; border-top:1px solid #e2e8f0; font-size:11px; color:#475569; display:flex; justify-content:space-between;">
+        <span>${esc(s.school_address || 'Campus Office')}</span>
+        <strong>Principal</strong>
+      </div>
+    </div>
+    <div class="form-actions no-print" style="margin-top:16px;">
+      <button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>
+      <button type="button" class="btn btn-primary" onclick="printCurrentModal()">Print ID Card</button>
+    </div>`
+  );
+};
+
+window.openStaffIdCardModal = function (staffId) {
+  const st = state.hrStaff.find((x) => Number(x.id) === Number(staffId));
+  if (!st) return;
+  const s = state.settings;
+  const accent = s.primary_color || '#0f172a';
+  const initials = (st.full_name || 'EM').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
+  openModal(
+    `Staff ID Card — ${st.emp_code}`,
+    `<div style="max-width:360px; margin:0 auto; border:2px solid ${esc(accent)}; border-radius:14px; overflow:hidden; background:#fff; box-shadow:0 8px 24px rgba(0,0,0,0.12);">
+      <div style="background:${esc(accent)}; color:#fff; padding:14px; display:flex; align-items:center; gap:10px;">
+        ${s.logo_url ? `<img src="${esc(s.logo_url)}" style="width:40px;height:40px;object-fit:cover;border-radius:8px;background:#fff;" alt="Logo"/>` : ''}
+        <div>
+          <div style="font-weight:700; font-size:14px;">${esc(s.school_name)}</div>
+          <div style="font-size:11px; opacity:0.9;">FACULTY &amp; STAFF IDENTITY CARD</div>
+        </div>
+      </div>
+      <div style="padding:16px; display:flex; gap:14px; align-items:center;">
+        <div style="width:70px; height:84px; border-radius:10px; border:1px solid #cbd5e1; background:#f1f5f9; display:grid; place-items:center; font-size:22px; font-weight:700; color:#334155; flex-shrink:0;">${esc(initials)}</div>
+        <div style="font-size:12.5px; line-height:1.55;">
+          <div style="font-size:16px; font-weight:700; color:#0f172a;">${esc(st.full_name)}</div>
+          <div><strong>Emp ID:</strong> <code>${esc(st.emp_code)}</code></div>
+          <div><strong>Role:</strong> ${esc(st.designation)}</div>
+          <div><strong>Dept:</strong> ${esc(st.department)}</div>
+          <div><strong>Phone:</strong> ${esc(st.phone || '—')}</div>
+        </div>
+      </div>
+      <div style="padding:10px 14px; background:#f8fafc; border-top:1px solid #e2e8f0; font-size:11px; color:#475569; display:flex; justify-content:space-between;">
+        <span>Joined: ${fmtDate(st.joining_date)}</span>
+        <strong>Authorized</strong>
+      </div>
+    </div>
+    <div class="form-actions no-print" style="margin-top:16px;">
+      <button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>
+      <button type="button" class="btn btn-primary" onclick="printCurrentModal()">Print Staff ID</button>
+    </div>`
+  );
+};
+
+/* ================= TIMETABLE, HOMEWORK & NOTICES ================= */
+async function loadAcademicsView() {
+  document.querySelectorAll('[data-acad-tab]').forEach((t) => {
+    t.classList.toggle('active', t.dataset.acadTab === state.activeAcadTab);
+  });
+  document.getElementById('acad-panel-timetable').style.display = state.activeAcadTab === 'timetable' ? '' : 'none';
+  document.getElementById('acad-panel-homework').style.display = state.activeAcadTab === 'homework' ? '' : 'none';
+  document.getElementById('acad-panel-notices').style.display = state.activeAcadTab === 'notices' ? '' : 'none';
+
+  if (state.activeAcadTab === 'timetable') await loadTimetableGrid();
+  else if (state.activeAcadTab === 'homework') await loadHomeworkList();
+  else await loadNoticesList();
+}
+
+async function loadTimetableGrid() {
+  const gradeEl = document.getElementById('tt-grade-select');
+  const grade = gradeEl?.value || 'Grade 5';
+  if (gradeEl && gradeEl.value !== grade) gradeEl.value = grade;
+  const { slots } = await api(`/api/timetable?grade=${encodeURIComponent(grade)}`);
+  const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const periods = [1, 2, 3, 4, 5, 6];
+  const canWrite = hasPerm('exams:write');
+
+  const slotMap = new Map();
+  for (const sl of slots) {
+    slotMap.set(`${sl.day_of_week}::${sl.period_no}`, sl);
+  }
+
+  document.getElementById('tt-grid-wrap').innerHTML = `
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Period</th>
+          ${days.map((d) => `<th>${d}</th>`).join('')}
+        </tr>
+      </thead>
+      <tbody>
+        ${periods
+          .map(
+            (p) => `
+          <tr>
+            <td><strong>P${p}</strong></td>
+            ${days
+              .map((d) => {
+                const sl = slotMap.get(`${d}::${p}`);
+                if (!sl) return '<td class="muted">—</td>';
+                return `<td>
+                  <div class="tt-cell">
+                    <strong>${esc(sl.subject)}</strong>
+                    ${sl.start_time ? `<div class="muted">${esc(sl.start_time)}${sl.end_time ? `-${esc(sl.end_time)}` : ''}</div>` : ''}
+                    ${sl.teacher_name ? `<div class="muted">${esc(sl.teacher_name)}</div>` : ''}
+                    ${sl.room_no ? `<div class="muted">${esc(sl.room_no)}</div>` : ''}
+                    ${canWrite ? `<button type="button" class="btn btn-sm btn-ghost" style="padding:2px 4px; color:#dc2626;" onclick="deleteTimetableSlotRecord(${sl.id})">Remove</button>` : ''}
+                  </div>
+                </td>`;
+              })
+              .join('')}
+          </tr>`
+          )
+          .join('')}
+      </tbody>
+    </table>`;
+}
+
+function openNewTimetableSlotModal() {
+  const defaultGrade = document.getElementById('tt-grade-select')?.value || 'Grade 5';
+  const gradeOpts = GRADES.map((g) => `<option value="${esc(g)}" ${g === defaultGrade ? 'selected' : ''}>${esc(g)}</option>`).join('');
+  openModal(
+    'Add / Update Timetable Period',
+    `<form id="new-tt-form" class="stack-form">
+      <div class="grid-2-tight">
+        <div class="form-row"><label>Class / Grade *</label><select name="grade" class="input" required>${gradeOpts}</select></div>
+        <div class="form-row"><label>Day of Week *</label>
+          <select name="day_of_week" class="input" required>
+            <option>Monday</option><option>Tuesday</option><option>Wednesday</option><option>Thursday</option><option>Friday</option><option>Saturday</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row"><label>Period No (1-8) *</label><input type="number" name="period_no" class="input" min="1" max="8" value="1" required /></div>
+        <div class="form-row"><label>Subject *</label><input type="text" name="subject" class="input" placeholder="e.g. Mathematics" required /></div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row"><label>Start Time</label><input type="text" name="start_time" class="input" placeholder="09:00" /></div>
+        <div class="form-row"><label>End Time</label><input type="text" name="end_time" class="input" placeholder="09:45" /></div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row"><label>Teacher Name</label><input type="text" name="teacher_name" class="input" placeholder="e.g. Ms. Priya Menon" /></div>
+        <div class="form-row"><label>Room No</label><input type="text" name="room_no" class="input" placeholder="e.g. Room 201" /></div>
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Period</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById('new-tt-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api('/api/timetable', {
+        method: 'POST',
+        body: JSON.stringify({
+          grade: fd.get('grade'),
+          day_of_week: fd.get('day_of_week'),
+          period_no: Number(fd.get('period_no')),
+          start_time: fd.get('start_time'),
+          end_time: fd.get('end_time'),
+          subject: fd.get('subject'),
+          teacher_name: fd.get('teacher_name'),
+          room_no: fd.get('room_no'),
+        }),
+      });
+      closeModal();
+      document.getElementById('tt-grade-select').value = String(fd.get('grade'));
+      toast('Timetable slot saved', 'success');
+      await loadTimetableGrid();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+window.deleteTimetableSlotRecord = async function (id) {
+  await api(`/api/timetable/${id}`, { method: 'DELETE' });
+  toast('Period removed', 'success');
+  await loadTimetableGrid();
+};
+
+async function loadHomeworkList() {
+  const grade = document.getElementById('hw-grade-filter')?.value || '';
+  const q = grade ? `?grade=${encodeURIComponent(grade)}` : '';
+  const { homework } = await api(`/api/homework${q}`);
+  const canWrite = hasPerm('exams:write');
+  const tbody = document.querySelector('#homework-table tbody');
+  tbody.innerHTML =
+    homework
+      .map(
+        (h) => `
+      <tr>
+        <td>${fmtDate(h.due_date)}</td>
+        <td><strong>${esc(h.grade)}</strong></td>
+        <td>${esc(h.subject)}</td>
+        <td><strong>${esc(h.title)}</strong><div class="muted">${esc(h.description)}</div></td>
+        <td>${esc(h.assigned_by || 'Teacher')}</td>
+        <td>${canWrite ? `<button type="button" class="btn btn-sm btn-danger" onclick="deleteHomeworkRecord(${h.id})">Delete</button>` : ''}</td>
+      </tr>`
+      )
+      .join('') || '<tr><td colspan="6" class="muted">No homework assignments posted</td></tr>';
+}
+
+function openNewHomeworkModal() {
+  const gradeOpts = GRADES.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+  openModal(
+    'Post Class Homework / Assignment',
+    `<form id="new-hw-form" class="stack-form">
+      <div class="grid-2-tight">
+        <div class="form-row"><label>Grade *</label><select name="grade" class="input" required>${gradeOpts}</select></div>
+        <div class="form-row"><label>Subject *</label><input type="text" name="subject" class="input" required placeholder="e.g. Science" /></div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row"><label>Assignment Title *</label><input type="text" name="title" class="input" required placeholder="e.g. Chapter 3 Worksheet" /></div>
+        <div class="form-row"><label>Due Date *</label><input type="date" name="due_date" class="input" value="${new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10)}" required /></div>
+      </div>
+      <div class="form-row"><label>Instructions / Details</label><textarea name="description" class="input" rows="3"></textarea></div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Post Homework</button>
+      </div>
+    </form>`
+  );
+  document.getElementById('new-hw-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api('/api/homework', {
+        method: 'POST',
+        body: JSON.stringify({
+          grade: fd.get('grade'),
+          subject: fd.get('subject'),
+          title: fd.get('title'),
+          due_date: fd.get('due_date'),
+          description: fd.get('description'),
+        }),
+      });
+      closeModal();
+      toast('Homework posted', 'success');
+      await loadHomeworkList();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+window.deleteHomeworkRecord = async function (id) {
+  await api(`/api/homework/${id}`, { method: 'DELETE' });
+  toast('Homework deleted', 'success');
+  await loadHomeworkList();
+};
+
+async function loadNoticesList() {
+  const cat = document.getElementById('notice-cat-filter')?.value || '';
+  const q = cat ? `?category=${encodeURIComponent(cat)}` : '';
+  const { notices } = await api(`/api/notices${q}`);
+  const canDel = hasPerm('admissions:write') || hasPerm('exams:write');
+  document.getElementById('notices-list-wrap').innerHTML =
+    notices
+      .map(
+        (n) => `
+      <div class="notice-card">
+        <div class="notice-card-head">
+          <strong>${esc(n.title)}</strong>
+          <div class="btn-group">
+            <span class="badge badge-${n.category === 'holiday' ? 'overdue' : n.category === 'exam' ? 'approved' : 'applied'}">${esc(n.category.toUpperCase())}</span>
+            ${canDel ? `<button type="button" class="btn btn-sm btn-danger" onclick="deleteNoticeRecord(${n.id})">Delete</button>` : ''}
+          </div>
+        </div>
+        <div style="font-size:13px; color:#334155;">${esc(n.body)}</div>
+        <div class="muted" style="margin-top:6px;">${n.event_date ? `Event Date: ${esc(n.event_date)} · ` : ''}${n.target_grade ? `Target: ${esc(n.target_grade)} · ` : 'All Grades · '}Posted by ${esc(n.created_by || 'Admin')} on ${fmtDate(n.created_at)}</div>
+      </div>`
+      )
+      .join('') || '<div class="muted">No school notices found.</div>';
+}
+
+function openNewNoticeModal() {
+  const gradeOpts = '<option value="">All Grades (Whole School)</option>' + GRADES.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+  openModal(
+    'Post School Notice / Event',
+    `<form id="new-notice-form" class="stack-form">
+      <div class="form-row"><label>Notice Title *</label><input type="text" name="title" class="input" required placeholder="e.g. Annual Sports Day 2026" /></div>
+      <div class="grid-2-tight">
+        <div class="form-row"><label>Category</label>
+          <select name="category" class="input">
+            <option value="general">General Circular</option>
+            <option value="ptm">Parent-Teacher Meeting</option>
+            <option value="exam">Exam Circular</option>
+            <option value="holiday">Holiday Notice</option>
+            <option value="event">School Event</option>
+          </select>
+        </div>
+        <div class="form-row"><label>Target Audience</label><select name="target_grade" class="input">${gradeOpts}</select></div>
+      </div>
+      <div class="form-row"><label>Event / Effective Date (optional)</label><input type="date" name="event_date" class="input" /></div>
+      <div class="form-row"><label>Message *</label><textarea name="body" class="input" rows="3" required></textarea></div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Publish Notice</button>
+      </div>
+    </form>`
+  );
+  document.getElementById('new-notice-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api('/api/notices', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: fd.get('title'),
+          category: fd.get('category'),
+          target_grade: fd.get('target_grade'),
+          event_date: fd.get('event_date'),
+          body: fd.get('body'),
+        }),
+      });
+      closeModal();
+      toast('Notice published to dashboard & board', 'success');
+      await loadNoticesList();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+window.deleteNoticeRecord = async function (id) {
+  await api(`/api/notices/${id}`, { method: 'DELETE' });
+  toast('Notice deleted', 'success');
+  await loadNoticesList();
 };
 
 async function fetchFeesByAdmissionNo(rawAppNo) {
@@ -3094,10 +3566,11 @@ async function loadStaffHrDirectory() {
         <td class="num">${fmtMoney(s.monthly_salary)}</td>
         <td>
           <div class="btn-group">
+            <button type="button" class="btn btn-sm btn-secondary" onclick="openStaffIdCardModal(${s.id})">ID Card</button>
             ${
               canWrite
                 ? `<button type="button" class="btn btn-sm btn-secondary" onclick="openEditHrStaffModal(${s.id})">Edit</button>` +
-                  `<button type="button" class="btn btn-sm btn-danger" onclick="openMarkStaffLeftModal(${s.id})">Relieve / Left</button>`
+                  `<button type="button" class="btn btn-sm btn-danger" onclick="openMarkStaffLeftModal(${s.id})">Relieve</button>`
                 : ''
             }
           </div>
@@ -3814,6 +4287,71 @@ function bindEvents() {
       toast(err.message, 'error');
     }
   });
+  document.querySelectorAll('[data-acad-tab]').forEach((tab) => {
+    tab.addEventListener('click', async () => {
+      state.activeAcadTab = tab.dataset.acadTab;
+      await loadAcademicsView();
+    });
+  });
+  document.getElementById('tt-grade-select')?.addEventListener('change', loadTimetableGrid);
+  document.getElementById('new-tt-slot-btn')?.addEventListener('click', openNewTimetableSlotModal);
+  document.getElementById('tt-print-btn')?.addEventListener('click', () => window.print());
+  document.getElementById('hw-grade-filter')?.addEventListener('change', loadHomeworkList);
+  document.getElementById('new-hw-btn')?.addEventListener('click', openNewHomeworkModal);
+  document.getElementById('notice-cat-filter')?.addEventListener('change', loadNoticesList);
+  document.getElementById('new-notice-btn')?.addEventListener('click', openNewNoticeModal);
+
+  const globalSearchInput = document.getElementById('global-search-input');
+  const globalSearchDropdown = document.getElementById('global-search-results');
+  if (globalSearchInput && globalSearchDropdown) {
+    let searchTimer = null;
+    globalSearchInput.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      const q = globalSearchInput.value.trim();
+      if (q.length < 2) {
+        globalSearchDropdown.style.display = 'none';
+        return;
+      }
+      searchTimer = setTimeout(async () => {
+        try {
+          const { admissions } = await api(`/api/admissions?search=${encodeURIComponent(q)}`);
+          if (!admissions.length) {
+            globalSearchDropdown.innerHTML = '<div class="muted" style="padding:10px 12px;">No matching students found</div>';
+          } else {
+            globalSearchDropdown.innerHTML = admissions
+              .slice(0, 8)
+              .map(
+                (a) => `
+              <div class="global-search-item" data-gs-id="${a.id}">
+                <div>
+                  <strong>${esc(a.student_name)}</strong>
+                  <div class="muted"><code>${esc(a.application_no)}</code> · ${esc(a.grade)}</div>
+                </div>
+                <span class="badge badge-${esc(a.status)}">${esc(a.status)}</span>
+              </div>`
+              )
+              .join('');
+            globalSearchDropdown.querySelectorAll('[data-gs-id]').forEach((el) => {
+              el.addEventListener('click', () => {
+                globalSearchDropdown.style.display = 'none';
+                globalSearchInput.value = '';
+                openStudent360Modal(Number(el.dataset.gsId));
+              });
+            });
+          }
+          globalSearchDropdown.style.display = 'block';
+        } catch {
+          globalSearchDropdown.style.display = 'none';
+        }
+      }, 220);
+    });
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.global-search-wrap')) {
+        globalSearchDropdown.style.display = 'none';
+      }
+    });
+  }
+
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });

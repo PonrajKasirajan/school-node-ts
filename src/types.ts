@@ -420,6 +420,44 @@ export interface ExamMark {
   application_no?: string;
 }
 
+export interface TimetableSlot {
+  id: number;
+  tenant_id: number;
+  grade: string;
+  day_of_week: string;
+  period_no: number;
+  start_time: string;
+  end_time: string;
+  subject: string;
+  teacher_name: string;
+  room_no: string;
+}
+
+export interface HomeworkItem {
+  id: number;
+  tenant_id: number;
+  grade: string;
+  subject: string;
+  title: string;
+  description: string;
+  due_date: string;
+  assigned_by: string;
+  created_at: string;
+}
+
+export interface SchoolNotice {
+  id: number;
+  tenant_id: number;
+  title: string;
+  category: 'general' | 'holiday' | 'exam' | 'ptm' | 'event';
+  target_grade: string;
+  event_date: string;
+  body: string;
+  is_pinned: number;
+  created_by: string;
+  created_at: string;
+}
+
 export interface ReportFilter {
   from?: string;
   to?: string;

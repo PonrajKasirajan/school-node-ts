@@ -9,40 +9,69 @@
 <body>
   <!-- LOGIN SCREEN -->
   <div id="login-screen" class="login-screen">
-    <div class="login-card">
-      <div class="login-brand">
-        <img id="login-logo-img" class="brand-logo" alt="School Logo" style="display:none; width:52px; height:52px;" />
-        <div id="login-logo-fallback" class="brand-mark" style="width:52px; height:52px; font-size:18px;">SD</div>
-        <div>
-          <h1 id="login-school-name" style="margin:0; font-size:20px;">SchoolDesk</h1>
-          <div id="login-school-tagline" class="muted">Sign in with your school role account</div>
-          <div id="login-school-address" class="muted" style="margin-top:2px;"></div>
-        </div>
-      </div>
-
-      <form id="login-form" class="stack-form">
-        <div class="form-row">
-          <label>Username or Email *</label>
-          <input type="text" id="login-username" class="input" placeholder="Enter your username or school email" required autocomplete="username" />
-        </div>
-        <div class="form-row">
-          <label>Password *</label>
-          <div class="password-wrap">
-            <input type="password" id="login-password" class="input" placeholder="Enter password" required autocomplete="current-password" />
-            <button type="button" class="password-toggle-btn" id="toggle-login-pw" aria-label="Show password">Show</button>
+    <div class="login-shell">
+      <div class="login-hero">
+        <div class="login-hero-badge">Campus ERP Suite</div>
+        <div class="login-brand">
+          <img id="login-logo-img" class="brand-logo" alt="School Logo" style="display:none; width:60px; height:60px;" />
+          <div id="login-logo-fallback" class="brand-mark" style="width:60px; height:60px; font-size:20px;">SD</div>
+          <div>
+            <h1 id="login-school-name" style="margin:0; font-size:22px; color:#fff;">SchoolDesk</h1>
+            <div id="login-school-tagline" style="color:#cbd5e1; font-size:13px; margin-top:3px;">Integrated School Management Portal</div>
           </div>
         </div>
-        <div id="login-error" class="muted" style="color:#dc2626; display:none;"></div>
-        <button type="submit" id="login-submit-btn" class="btn btn-primary" style="justify-content:center; padding:10px 14px;">Sign In Securely</button>
-      </form>
+        <div id="login-school-address" class="login-hero-addr"></div>
 
-      <div class="security-note">
-        Protected by role-based access control &amp; encrypted session cookies. Contact your School Admin or Super Admin for account credentials.
+        <div class="login-feature-list">
+          <div class="login-feature-item">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
+            <span>Admissions, Academic Batches, Promotion &amp; Digital TC</span>
+          </div>
+          <div class="login-feature-item">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18M9 16l2 2 4-4"/></svg>
+            <span>Daily Attendance, Timetable, Homework &amp; Report Cards</span>
+          </div>
+          <div class="login-feature-item">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
+            <span>Smart Fee Collection, Receipts, WhatsApp &amp; Email Hub</span>
+          </div>
+          <div class="login-feature-item">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span>Role-Based Access Control &amp; Security Audit Trail</span>
+          </div>
+        </div>
       </div>
 
-      <div class="login-demo-box" id="login-demo-box" style="display:none;">
-        <div class="muted" style="font-weight:600; margin-bottom:8px;">Demo Role Quick-Fill:</div>
-        <div class="demo-role-grid" id="demo-role-buttons"></div>
+      <div class="login-card">
+        <div style="margin-bottom:20px;">
+          <h2 style="margin:0; font-size:20px; color:#0f172a;">Sign in to your account</h2>
+          <p class="muted" style="margin:4px 0 0; font-size:13px;">Enter your staff credentials to access your school workspace</p>
+        </div>
+
+        <form id="login-form" class="stack-form">
+          <div class="form-row">
+            <label>Username or Email *</label>
+            <input type="text" id="login-username" class="input" placeholder="Enter your username or school email" required autocomplete="username" />
+          </div>
+          <div class="form-row">
+            <label>Password *</label>
+            <div class="password-wrap">
+              <input type="password" id="login-password" class="input" placeholder="Enter password" required autocomplete="current-password" />
+              <button type="button" class="password-toggle-btn" id="toggle-login-pw" aria-label="Show password">Show</button>
+            </div>
+          </div>
+          <div id="login-error" class="login-error-box" style="display:none;"></div>
+          <button type="submit" id="login-submit-btn" class="btn btn-primary" style="justify-content:center; padding:11px 16px; font-size:14px;">Sign In Securely</button>
+        </form>
+
+        <div class="security-note">
+          Protected by encrypted sessions, scrypt hashing &amp; rate-limited authentication. Contact your School Admin for access.
+        </div>
+
+        <div class="login-demo-box" id="login-demo-box" style="display:none;">
+          <div class="muted" style="font-weight:600; margin-bottom:8px;">Demo Role Quick-Fill:</div>
+          <div class="demo-role-grid" id="demo-role-buttons"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -68,35 +97,45 @@
       </div>
 
       <nav class="nav-list">
+        <div class="nav-section-label">Overview</div>
         <button class="nav-item active" data-view="dashboard">
-          <span class="nav-icon">📊</span><span>Dashboard</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span><span>Dashboard</span>
         </button>
+
+        <div class="nav-section-label">Academics &amp; Students</div>
         <button class="nav-item" data-view="admissions">
-          <span class="nav-icon">🎓</span><span>Students &amp; TC</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg></span><span>Students &amp; TC</span>
         </button>
         <button class="nav-item" data-view="attendance">
-          <span class="nav-icon">📅</span><span>Attendance</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18M9 16l2 2 4-4"/></svg></span><span>Attendance</span>
         </button>
         <button class="nav-item" data-view="exams">
-          <span class="nav-icon">📝</span><span>Exams &amp; Results</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 15l2 2 4-4"/></svg></span><span>Exams &amp; Results</span>
         </button>
+        <button class="nav-item" data-view="academics">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span><span>Timetable &amp; Notices</span>
+        </button>
+
+        <div class="nav-section-label">Finance &amp; Comms</div>
         <button class="nav-item" data-view="fees">
-          <span class="nav-icon">💳</span><span>Fees &amp; Payments</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg></span><span>Fees &amp; Payments</span>
         </button>
         <button class="nav-item" data-view="whatsapp">
-          <span class="nav-icon">💬</span><span>WhatsApp Hub</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></span><span>WhatsApp Hub</span>
         </button>
         <button class="nav-item" data-view="email">
-          <span class="nav-icon">📧</span><span>Email Hub</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><path d="m22 6-10 7L2 6"/></svg></span><span>Email Hub</span>
         </button>
+
+        <div class="nav-section-label">Administration</div>
         <button class="nav-item" data-view="staff">
-          <span class="nav-icon">👥</span><span>Staff &amp; HR</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span>Staff &amp; HR</span>
         </button>
         <button class="nav-item" data-view="reports">
-          <span class="nav-icon">📑</span><span>All Reports</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg></span><span>All Reports</span>
         </button>
         <button class="nav-item" data-view="settings">
-          <span class="nav-icon">⚙️</span><span>Settings</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span>Settings</span>
         </button>
       </nav>
 
@@ -122,12 +161,16 @@
           <button class="btn-icon mobile-menu-btn" id="mobile-menu-btn" aria-label="Toggle Menu">☰</button>
           <div>
             <h1 class="page-title" id="page-title">Dashboard</h1>
-            <p class="page-subtitle" id="page-subtitle">Overview of admissions, fee collections, and WhatsApp communication</p>
+            <p class="page-subtitle" id="page-subtitle">Overview of admissions, fee collections, and communication</p>
           </div>
         </div>
         <div class="topbar-actions">
-          <button class="btn btn-secondary" id="quick-wa-btn">💬 Send WhatsApp</button>
-          <button class="btn btn-secondary" id="quick-email-btn">📧 Send Email</button>
+          <div class="global-search-wrap">
+            <input type="search" id="global-search-input" class="input global-search-input" placeholder="Search student name or ADM no..." autocomplete="off" />
+            <div id="global-search-results" class="global-search-dropdown" style="display:none;"></div>
+          </div>
+          <button class="btn btn-secondary" id="quick-wa-btn">WhatsApp</button>
+          <button class="btn btn-secondary" id="quick-email-btn">Email</button>
           <button class="btn btn-primary" id="quick-admission-btn">+ New Admission</button>
         </div>
       </header>
@@ -136,6 +179,7 @@
 
       <!-- VIEW: DASHBOARD -->
       <section class="view active" id="view-dashboard">
+        <div class="welcome-banner" id="dashboard-welcome"></div>
         <div class="kpi-grid" id="dashboard-kpis"></div>
 
         <div class="grid-2">
@@ -147,6 +191,16 @@
             <div id="dashboard-pipeline" class="pipeline-list"></div>
           </div>
 
+          <div class="card">
+            <div class="card-header">
+              <h2>Notice Board &amp; Upcoming Events</h2>
+              <button class="btn btn-sm btn-ghost" data-goto="academics">Manage Notices →</button>
+            </div>
+            <div id="dashboard-notices" class="notice-feed"></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
           <div class="card">
             <div class="card-header">
               <h2>Grade-wise Fee Summary</h2>
@@ -167,9 +221,7 @@
               </table>
             </div>
           </div>
-        </div>
 
-        <div class="grid-2">
           <div class="card">
             <div class="card-header">
               <h2>Recent Fee Payments</h2>
@@ -189,25 +241,25 @@
               </table>
             </div>
           </div>
+        </div>
 
-          <div class="card">
-            <div class="card-header">
-              <h2>Recent WhatsApp Messages</h2>
-              <button class="btn btn-sm btn-ghost" data-goto="whatsapp">Open Hub →</button>
-            </div>
-            <div class="table-wrap">
-              <table class="table" id="dashboard-wa-table">
-                <thead>
-                  <tr>
-                    <th>Recipient</th>
-                    <th>Category</th>
-                    <th>Status</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-                <tbody></tbody>
-              </table>
-            </div>
+        <div class="card">
+          <div class="card-header">
+            <h2>Recent WhatsApp Communication</h2>
+            <button class="btn btn-sm btn-ghost" data-goto="whatsapp">Open Hub →</button>
+          </div>
+          <div class="table-wrap">
+            <table class="table" id="dashboard-wa-table">
+              <thead>
+                <tr>
+                  <th>Recipient</th>
+                  <th>Category</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
           </div>
         </div>
       </section>
@@ -378,6 +430,67 @@
               <p class="muted">Select an exam from the left list ("Enter Marks") to grade students and generate progress report cards.</p>
             </div>
           </div>
+        </div>
+      </section>
+
+      <!-- VIEW: TIMETABLE, HOMEWORK & NOTICES -->
+      <section class="view" id="view-academics">
+        <div class="subtabs">
+          <button class="subtab active" data-acad-tab="timetable">Class Timetable</button>
+          <button class="subtab" data-acad-tab="homework">Homework &amp; Assignments</button>
+          <button class="subtab" data-acad-tab="notices">School Notices &amp; Events</button>
+        </div>
+
+        <div id="acad-panel-timetable" class="card">
+          <div class="toolbar">
+            <div class="filters">
+              <select id="tt-grade-select" class="input"></select>
+              <button type="button" class="btn btn-secondary" id="tt-print-btn">Print Timetable</button>
+            </div>
+            <button type="button" class="btn btn-primary" id="new-tt-slot-btn">+ Add Timetable Period</button>
+          </div>
+          <div id="tt-grid-wrap" class="table-wrap"></div>
+        </div>
+
+        <div id="acad-panel-homework" class="card" style="display:none;">
+          <div class="toolbar">
+            <div class="filters">
+              <select id="hw-grade-filter" class="input"><option value="">All Grades</option></select>
+            </div>
+            <button type="button" class="btn btn-primary" id="new-hw-btn">+ Post Homework</button>
+          </div>
+          <div class="table-wrap">
+            <table class="table" id="homework-table">
+              <thead>
+                <tr>
+                  <th>Due Date</th>
+                  <th>Grade</th>
+                  <th>Subject</th>
+                  <th>Assignment Title &amp; Details</th>
+                  <th>Teacher</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="acad-panel-notices" class="card" style="display:none;">
+          <div class="toolbar">
+            <div class="filters">
+              <select id="notice-cat-filter" class="input">
+                <option value="">All Categories</option>
+                <option value="general">General Notice</option>
+                <option value="ptm">Parent-Teacher Meeting</option>
+                <option value="exam">Exam Circular</option>
+                <option value="holiday">Holiday</option>
+                <option value="event">School Event</option>
+              </select>
+            </div>
+            <button type="button" class="btn btn-primary" id="new-notice-btn">+ Post School Notice</button>
+          </div>
+          <div id="notices-list-wrap" class="notice-feed"></div>
         </div>
       </section>
 

@@ -172,7 +172,7 @@ export async function serveStatic(
     const ext = extname(fullPath).toLowerCase();
     res.writeHead(200, {
       'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
-      'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=300',
+      'Cache-Control': ext === '.html' ? 'no-store' : 'no-cache',
     });
     res.end(content);
     return true;
