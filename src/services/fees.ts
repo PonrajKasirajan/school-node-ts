@@ -340,7 +340,8 @@ export function generateGradeInvoicesForAdmission(
   db: DatabaseSync,
   tenantId: number,
   admissionId: number,
-  dueDate?: string
+  dueDate?: string,
+  options: { skipOneTime?: boolean; batchSuffix?: string } = {}
 ): FeeInvoice[] {
   const adm = db
     .prepare('SELECT * FROM admissions WHERE id = ? AND tenant_id = ?')
@@ -361,11 +362,14 @@ export function generateGradeInvoicesForAdmission(
 
   const created: FeeInvoice[] = [];
   for (const s of structures) {
-    if (existingTitles.has(s.title)) continue;
+    if (options.skipOneTime && s.frequency === 'one_time') continue;
+    const invoiceTitle = options.batchSuffix ? `${s.title} (${options.batchSuffix})` : s.title;
+    if (existingTitles.has(invoiceTitle)) continue;
+    existingTitles.add(invoiceTitle);
     created.push(
       createInvoice(db, tenantId, {
         admission_id: admissionId,
-        title: s.title,
+        title: invoiceTitle,
         total_amount: s.amount,
         discount_amount: 0,
         due_date: dueDate,

@@ -2,11 +2,16 @@ import { DatabaseSync } from 'node:sqlite';
 import { getSettings, getTenantById, maskSettings, updateSettings } from '../db.ts';
 import { Router, sendCsv, sendJson } from '../http.ts';
 import {
+  computeNextAcademicYear,
   createAdmission,
   deleteAdmission,
   getAdmissionById,
+  importPreviousStudents,
+  listAcademicBatches,
   listAdmissions,
+  promoteStudentsBatch,
   updateAdmission,
+  type ImportStudentRowInput,
 } from '../services/admissions.ts';
 import {
   SESSION_COOKIE_NAME,
@@ -63,6 +68,7 @@ import {
   sendWhatsAppMessage,
 } from '../services/whatsapp.ts';
 import type {
+  AdmissionStatus,
   CreateAdmissionInput,
   CreateTenantInput,
   CreateUserInput,
@@ -420,15 +426,78 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, { settings: maskSettings(updated) });
   });
 
-  // Admissions
+  // Admissions & Academic Batches
   router.add('GET', '/api/admissions', ({ res, tenant, user, url }) => {
     requirePermission(user!, 'admissions:read');
     const items = listAdmissions(db, tenant.id, {
       status: url.searchParams.get('status') || undefined,
       grade: url.searchParams.get('grade') || undefined,
+      academic_batch: url.searchParams.get('academic_batch') || undefined,
       search: url.searchParams.get('search') || undefined,
     });
-    sendJson(res, 200, { admissions: items });
+    const batches = listAcademicBatches(db, tenant.id);
+    sendJson(res, 200, { admissions: items, batches });
+  });
+
+  router.add('GET', '/api/admissions/batches', ({ res, tenant, user }) => {
+    requirePermission(user!, 'admissions:read');
+    const settings = getSettings(db, tenant.id);
+    sendJson(res, 200, {
+      current_academic_year: settings.academic_year,
+      next_academic_year: computeNextAcademicYear(settings.academic_year),
+      batches: listAcademicBatches(db, tenant.id),
+    });
+  });
+
+  router.add('POST', '/api/admissions/promote', async ({ res, tenant, user, body, clientIp }) => {
+    requirePermission(user!, 'admissions:write');
+    const result = await promoteStudentsBatch(db, tenant.id, {
+      from_batch: body.from_batch ? String(body.from_batch) : undefined,
+      from_grade: body.from_grade ? String(body.from_grade) : undefined,
+      to_batch: String(body.to_batch ?? ''),
+      admission_ids: Array.isArray(body.admission_ids)
+        ? body.admission_ids.map((n) => Number(n))
+        : undefined,
+      autoGenerateFees: body.autoGenerateFees !== false,
+      includeOneTimeFees: Boolean(body.includeOneTimeFees),
+      feeDueDate: body.feeDueDate ? String(body.feeDueDate) : undefined,
+      updateSchoolAcademicYear: Boolean(body.updateSchoolAcademicYear),
+      sendNotifications: Boolean(body.sendNotifications),
+    });
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'STUDENTS_PROMOTED',
+      entityType: 'admission_batch',
+      entityId: result.to_batch,
+      summary: `Promoted ${result.promoted_count}, graduated ${result.graduated_count} students to ${result.to_batch} (invoices=${result.generated_invoices_count})`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 200, result);
+  });
+
+  router.add('POST', '/api/admissions/import', ({ res, tenant, user, body, clientIp }) => {
+    requirePermission(user!, 'admissions:write');
+    const result = importPreviousStudents(db, tenant.id, {
+      csv_text: typeof body.csv_text === 'string' ? body.csv_text : undefined,
+      students: Array.isArray(body.students)
+        ? (body.students as ImportStudentRowInput[])
+        : undefined,
+      default_batch: body.default_batch ? String(body.default_batch) : undefined,
+      default_status: body.default_status ? (String(body.default_status) as AdmissionStatus) : undefined,
+      skip_duplicates: body.skip_duplicates !== false,
+      autoGenerateFees: Boolean(body.autoGenerateFees),
+    });
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'STUDENTS_IMPORTED',
+      entityType: 'admission_batch',
+      entityId: result.default_batch,
+      summary: `Imported ${result.imported_count} previous students into ${result.default_batch} (skipped=${result.skipped_count}, failed=${result.failed_count})`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 201, result);
   });
 
   router.add('GET', '/api/admissions/:id', ({ res, tenant, user, params }) => {

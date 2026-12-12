@@ -28,6 +28,7 @@ const state = {
     email_mode: 'mock',
   },
   admissions: [],
+  batches: [],
   invoices: [],
   payments: [],
   structures: [],
@@ -253,7 +254,7 @@ function applyRoleUI() {
   toggleEl('.nav-item[data-view="staff"]', hasPerm('users:manage'));
   toggleEl('.nav-item[data-view="settings"]', hasPerm('settings:manage'));
 
-  toggleEl('#quick-admission-btn, #adm-new-btn', hasPerm('admissions:write'));
+  toggleEl('#quick-admission-btn, #adm-new-btn, #adm-import-btn, #adm-promote-btn', hasPerm('admissions:write'));
   toggleEl('[data-fee-tab="structures"]', hasPerm('fees:structure'));
   toggleEl('#new-invoice-btn', hasPerm('fees:collect'));
   toggleEl('#remind-all-btn, #remind-all-email-btn', hasPerm('comm:send') && hasPerm('fees:read'));
@@ -732,6 +733,7 @@ async function loadDashboard() {
     ['under_review', 'Under Review', '#d97706'],
     ['approved', 'Approved', '#7c3aed'],
     ['enrolled', 'Enrolled', '#16a34a'],
+    ['graduated', 'Graduated', '#0f766e'],
     ['rejected', 'Rejected', '#dc2626'],
   ];
   const totalAdm = Math.max(1, summary.admissions.total);
@@ -806,14 +808,31 @@ async function loadDashboard() {
 async function loadAdmissions() {
   const q = new URLSearchParams();
   const search = document.getElementById('adm-search').value.trim();
+  const batchEl = document.getElementById('adm-filter-batch');
+  const batch = batchEl ? batchEl.value : '';
   const grade = document.getElementById('adm-filter-grade').value;
   const status = document.getElementById('adm-filter-status').value;
   if (search) q.set('search', search);
+  if (batch) q.set('academic_batch', batch);
   if (grade) q.set('grade', grade);
   if (status) q.set('status', status);
 
-  const { admissions } = await api(`/api/admissions?${q.toString()}`);
+  const { admissions, batches } = await api(`/api/admissions?${q.toString()}`);
   state.admissions = admissions;
+  if (Array.isArray(batches)) {
+    state.batches = batches;
+    if (batchEl) {
+      const currentVal = batchEl.value;
+      batchEl.innerHTML =
+        '<option value="">All Batches</option>' +
+        batches
+          .map(
+            (b) =>
+              `<option value="${esc(b)}" ${b === currentVal ? 'selected' : ''}>Batch ${esc(b)}</option>`
+          )
+          .join('');
+    }
+  }
 
   const tbody = document.querySelector('#admissions-table tbody');
   tbody.innerHTML =
@@ -822,6 +841,7 @@ async function loadAdmissions() {
         (a) => `
       <tr>
         <td><code>${esc(a.application_no)}</code></td>
+        <td><span class="badge badge-applied">${esc(a.academic_batch || state.settings.academic_year)}</span></td>
         <td><strong>${esc(a.student_name)}</strong><div class="muted">${esc(a.gender || '')}</div></td>
         <td>${esc(a.grade)}</td>
         <td>${esc(a.parent_name)}<div class="muted">${esc(a.parent_phone)}</div></td>
@@ -837,7 +857,7 @@ async function loadAdmissions() {
         </td>
       </tr>`
       )
-      .join('') || '<tr><td colspan="8" class="muted">No admissions found</td></tr>';
+      .join('') || '<tr><td colspan="9" class="muted">No admissions found</td></tr>';
 }
 
 function openNewAdmissionModal() {
@@ -892,6 +912,10 @@ function openNewAdmissionModal() {
       </div>
       <div class="grid-2-tight">
         <div class="form-row">
+          <label>Academic Batch *</label>
+          <input type="text" name="academic_batch" class="input" value="${esc(state.settings.academic_year || '2026-2027')}" placeholder="e.g. 2026-2027" required />
+        </div>
+        <div class="form-row">
           <label>Initial Status</label>
           <select name="status" class="input">
             <option value="applied">Applied</option>
@@ -900,10 +924,10 @@ function openNewAdmissionModal() {
             <option value="enrolled">Enrolled</option>
           </select>
         </div>
-        <div class="form-row">
-          <label>Previous School</label>
-          <input type="text" name="previous_school" class="input" />
-        </div>
+      </div>
+      <div class="form-row">
+        <label>Previous School</label>
+        <input type="text" name="previous_school" class="input" />
       </div>
       <div class="form-row">
         <label>Address / Notes</label>
@@ -934,6 +958,7 @@ function openNewAdmissionModal() {
     const payload = {
       student_name: fd.get('student_name'),
       grade: fd.get('grade'),
+      academic_batch: fd.get('academic_batch'),
       dob: fd.get('dob'),
       gender: fd.get('gender'),
       parent_name: fd.get('parent_name'),
@@ -978,7 +1003,7 @@ function openNewAdmissionModal() {
 window.openAdmissionDetail = async function (id) {
   const data = await api(`/api/admissions/${id}`);
   const a = data.admission;
-  const statuses = ['applied', 'under_review', 'approved', 'enrolled', 'rejected'];
+  const statuses = ['applied', 'under_review', 'approved', 'enrolled', 'graduated', 'rejected'];
   const statusOptions = statuses
     .map(
       (s) =>
@@ -1008,9 +1033,13 @@ window.openAdmissionDetail = async function (id) {
           <select name="grade" class="input">${GRADES.map((g) => `<option value="${esc(g)}" ${a.grade === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>
         </div>
         <div class="form-row">
-          <label>Admission Status</label>
-          <select name="status" class="input">${statusOptions}</select>
+          <label>Academic Batch</label>
+          <input type="text" name="academic_batch" class="input" value="${esc(a.academic_batch || state.settings.academic_year)}" required />
         </div>
+      </div>
+      <div class="form-row">
+        <label>Admission Status</label>
+        <select name="status" class="input">${statusOptions}</select>
       </div>
       <div class="grid-2-tight">
         <div class="form-row">
@@ -1059,6 +1088,7 @@ window.openAdmissionDetail = async function (id) {
         method: 'PATCH',
         body: JSON.stringify({
           grade: fd.get('grade'),
+          academic_batch: fd.get('academic_batch'),
           status: fd.get('status'),
           parent_name: fd.get('parent_name'),
           whatsapp_number: fd.get('whatsapp_number'),
@@ -1094,6 +1124,262 @@ window.generateFeesForStudent = async function (admissionId) {
     toast(err.message, 'error');
   }
 };
+
+function nextGradeLabel(grade) {
+  const idx = GRADES.indexOf(grade);
+  if (idx === -1 || idx >= GRADES.length - 1) return 'Graduated';
+  return GRADES[idx + 1];
+}
+
+async function openPromoteBatchModal() {
+  const [batchInfo, enrolledRes] = await Promise.all([
+    api('/api/admissions/batches'),
+    api('/api/admissions?status=enrolled'),
+  ]);
+  const allEnrolled = enrolledRes.admissions || [];
+  const batchOptions = (batchInfo.batches || [state.settings.academic_year])
+    .map(
+      (b) =>
+        `<option value="${esc(b)}" ${b === batchInfo.current_academic_year ? 'selected' : ''}>${esc(b)}</option>`
+    )
+    .join('');
+
+  openModal(
+    'Promote Students to Next Academic Year',
+    `<form id="promote-batch-form" class="stack-form">
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>From Academic Batch</label>
+          <select name="from_batch" id="promo-from-batch" class="input">${batchOptions}<option value="">All Batches</option></select>
+        </div>
+        <div class="form-row">
+          <label>Promote To Batch *</label>
+          <input type="text" name="to_batch" id="promo-to-batch" class="input" value="${esc(batchInfo.next_academic_year)}" required />
+        </div>
+      </div>
+      <div class="form-row">
+        <label>Filter by Current Grade (optional)</label>
+        <select name="from_grade" id="promo-from-grade" class="input">
+          <option value="">All Enrolled Grades (auto-advance every class)</option>
+          ${GRADES.map((g) => `<option value="${esc(g)}">${esc(g)} → ${esc(nextGradeLabel(g))}</option>`).join('')}
+        </select>
+      </div>
+      <div class="form-row">
+        <label style="display:flex; justify-content:space-between; align-items:center;">
+          <span>Students to Promote (<span id="promo-match-count">0</span> enrolled matched)</span>
+          <button type="button" class="btn btn-sm btn-ghost" id="promo-toggle-all">Toggle All</button>
+        </label>
+        <div class="promo-preview-list" id="promo-preview-list"></div>
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" name="autoGenerateFees" checked />
+        Generate next year's recurring grade fee invoices (skips one-time Admission Fee)
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" name="updateSchoolAcademicYear" checked />
+        Update school's active Academic Year setting to target batch
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" name="sendNotifications" />
+        Send WhatsApp &amp; Email promotion notice to parents
+      </label>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="promo-submit-btn">🎓 Promote Selected Students</button>
+      </div>
+    </form>`
+  );
+
+  const renderPreview = () => {
+    const fromBatch = document.getElementById('promo-from-batch').value;
+    const fromGrade = document.getElementById('promo-from-grade').value;
+    const filtered = allEnrolled.filter(
+      (a) =>
+        (!fromBatch || (a.academic_batch || state.settings.academic_year) === fromBatch) &&
+        (!fromGrade || a.grade === fromGrade)
+    );
+    document.getElementById('promo-match-count').textContent = String(filtered.length);
+    const listEl = document.getElementById('promo-preview-list');
+    listEl.innerHTML =
+      filtered
+        .map(
+          (a) => `
+          <label class="promo-preview-row">
+            <span style="display:flex; align-items:center; gap:8px;">
+              <input type="checkbox" class="promo-stu-chk" value="${a.id}" checked />
+              <strong>${esc(a.student_name)}</strong>
+              <code>${esc(a.application_no)}</code>
+            </span>
+            <span>${esc(a.grade)} → <strong>${esc(nextGradeLabel(a.grade))}</strong></span>
+          </label>`
+        )
+        .join('') || '<div class="muted" style="padding:8px 0;">No enrolled students match this batch &amp; grade.</div>';
+  };
+
+  renderPreview();
+  document.getElementById('promo-from-batch').addEventListener('change', renderPreview);
+  document.getElementById('promo-from-grade').addEventListener('change', renderPreview);
+  document.getElementById('promo-toggle-all').addEventListener('click', () => {
+    const boxes = Array.from(document.querySelectorAll('.promo-stu-chk'));
+    const allChecked = boxes.every((c) => c.checked);
+    boxes.forEach((c) => {
+      c.checked = !allChecked;
+    });
+  });
+
+  document.getElementById('promote-batch-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const selectedIds = Array.from(document.querySelectorAll('.promo-stu-chk:checked')).map((c) =>
+      Number(c.value)
+    );
+    if (selectedIds.length === 0) {
+      toast('Select at least one enrolled student to promote', 'error');
+      return;
+    }
+    const submitBtn = document.getElementById('promo-submit-btn');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await api('/api/admissions/promote', {
+        method: 'POST',
+        body: JSON.stringify({
+          from_batch: fd.get('from_batch') || undefined,
+          to_batch: fd.get('to_batch'),
+          admission_ids: selectedIds,
+          autoGenerateFees: fd.get('autoGenerateFees') === 'on',
+          updateSchoolAcademicYear: fd.get('updateSchoolAcademicYear') === 'on',
+          sendNotifications: fd.get('sendNotifications') === 'on',
+        }),
+      });
+      closeModal();
+      toast(
+        `Promoted ${res.promoted_count}, graduated ${res.graduated_count} student(s) to ${res.to_batch}` +
+          (res.generated_invoices_count ? ` (${res.generated_invoices_count} new invoices)` : ''),
+        'success'
+      );
+      await loadSettings();
+      await loadAdmissions();
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+}
+
+async function openImportStudentsModal() {
+  const batchInfo = await api('/api/admissions/batches');
+  const prevSuggested =
+    (batchInfo.batches || []).find((b) => b !== batchInfo.current_academic_year && b < batchInfo.current_academic_year) ||
+    '2025-2026';
+
+  openModal(
+    'Import Previous Students (CSV)',
+    `<form id="import-students-form" class="stack-form">
+      <p class="muted" style="margin:0;">Upload a CSV file or paste previous student rows. Supports columns: <code>student_name, grade, parent_name, parent_phone, academic_batch, application_no, parent_email, gender, dob, previous_school, status, opening_due</code>.</p>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Default Academic Batch *</label>
+          <input type="text" name="default_batch" class="input" value="${esc(prevSuggested)}" required placeholder="e.g. 2025-2026" />
+        </div>
+        <div class="form-row">
+          <label>Default Student Status</label>
+          <select name="default_status" class="input">
+            <option value="enrolled" selected>Enrolled (Active)</option>
+            <option value="graduated">Graduated / Alumni</option>
+            <option value="approved">Approved</option>
+            <option value="applied">Applied</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <label style="display:flex; justify-content:space-between; align-items:center;">
+          <span>Upload CSV File</span>
+          <button type="button" class="btn btn-sm btn-secondary" id="download-sample-csv-btn">⬇ Download Sample CSV</button>
+        </label>
+        <input type="file" id="import-csv-file" accept=".csv,text/csv" class="input" />
+      </div>
+      <div class="form-row">
+        <label>Or Paste CSV Rows Here *</label>
+        <textarea name="csv_text" id="import-csv-text" class="input" rows="6" required placeholder="student_name,grade,parent_name,parent_phone,parent_email,academic_batch,opening_due&#10;Aarav Mehta,Grade 4,Sanjay Mehta,9876543210,sanjay@example.com,2025-2026,0"></textarea>
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" name="skip_duplicates" checked />
+        Skip duplicate admission numbers or duplicate students in the same batch
+      </label>
+      <label class="checkbox-row">
+        <input type="checkbox" name="autoGenerateFees" />
+        Auto-generate current grade fee structures for imported students
+      </label>
+      <div id="import-result-box" style="display:none; font-size:12.5px; padding:10px; border-radius:8px; background:#f8fafc; border:1px solid var(--border);"></div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>
+        <button type="submit" class="btn btn-primary" id="import-submit-btn">📥 Import Students</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById('download-sample-csv-btn').addEventListener('click', () => {
+    const sample =
+      'student_name,grade,parent_name,parent_phone,parent_email,academic_batch,application_no,gender,previous_school,opening_due\r\n' +
+      `Kavya Nair,Grade 4,Suresh Nair,9845011223,suresh.nair@example.com,${prevSuggested},ADM-2025-0091,Female,Bright Future School,0\r\n` +
+      `Devansh Rao,Grade 7,Meena Rao,9845099887,meena.rao@example.com,${prevSuggested},ADM-2025-0092,Male,St. Xavier School,4500\r\n`;
+    const blob = new Blob([sample], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'previous-students-template.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  document.getElementById('import-csv-file').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    document.getElementById('import-csv-text').value = text;
+  });
+
+  document.getElementById('import-students-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const submitBtn = document.getElementById('import-submit-btn');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await api('/api/admissions/import', {
+        method: 'POST',
+        body: JSON.stringify({
+          csv_text: fd.get('csv_text'),
+          default_batch: fd.get('default_batch'),
+          default_status: fd.get('default_status'),
+          skip_duplicates: fd.get('skip_duplicates') === 'on',
+          autoGenerateFees: fd.get('autoGenerateFees') === 'on',
+        }),
+      });
+      const box = document.getElementById('import-result-box');
+      if (box) {
+        box.style.display = 'block';
+        box.innerHTML =
+          `<strong>Import Summary (Batch ${esc(res.default_batch)}):</strong> ` +
+          `<span style="color:#15803d;">${res.imported_count} imported</span>, ` +
+          `<span style="color:#b45309;">${res.skipped_count} skipped</span>, ` +
+          `<span style="color:#dc2626;">${res.failed_count} failed</span>` +
+          (res.errors?.length
+            ? `<div class="muted" style="margin-top:6px;">${res.errors
+                .slice(0, 5)
+                .map((er) => `Row ${er.row}: ${esc(er.error)}`)
+                .join('<br/>')}</div>`
+            : '');
+      }
+      toast(`Imported ${res.imported_count} student(s) into batch ${res.default_batch}`, 'success');
+      await loadAdmissions();
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+}
 
 async function fetchFeesByAdmissionNo(rawAppNo) {
   const appNo = String(rawAppNo || '').trim();
@@ -2618,12 +2904,18 @@ function bindEvents() {
 
   document.getElementById('quick-admission-btn').addEventListener('click', openNewAdmissionModal);
   document.getElementById('adm-new-btn').addEventListener('click', openNewAdmissionModal);
+  const admImportBtn = document.getElementById('adm-import-btn');
+  if (admImportBtn) admImportBtn.addEventListener('click', openImportStudentsModal);
+  const admPromoteBtn = document.getElementById('adm-promote-btn');
+  if (admPromoteBtn) admPromoteBtn.addEventListener('click', openPromoteBatchModal);
   document.getElementById('quick-wa-btn').addEventListener('click', () => switchView('whatsapp'));
   document.getElementById('quick-email-btn').addEventListener('click', () => switchView('email'));
 
-  ['adm-search', 'adm-filter-grade', 'adm-filter-status'].forEach((id) => {
-    document.getElementById(id).addEventListener('input', loadAdmissions);
-    document.getElementById(id).addEventListener('change', loadAdmissions);
+  ['adm-search', 'adm-filter-batch', 'adm-filter-grade', 'adm-filter-status'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('input', loadAdmissions);
+    el.addEventListener('change', loadAdmissions);
   });
 
   document.querySelectorAll('[data-fee-tab]').forEach((tab) => {

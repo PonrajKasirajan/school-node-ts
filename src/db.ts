@@ -159,6 +159,7 @@ function initSchema(db: DatabaseSync): void {
       dob TEXT NOT NULL DEFAULT '',
       gender TEXT NOT NULL DEFAULT '',
       grade TEXT NOT NULL,
+      academic_batch TEXT NOT NULL DEFAULT '2026-2027',
       parent_name TEXT NOT NULL,
       parent_phone TEXT NOT NULL,
       whatsapp_number TEXT NOT NULL,
@@ -301,6 +302,18 @@ function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_audit_tenant_created ON audit_logs(tenant_id, created_at);
   `);
+
+  if (tableExists(db, 'admissions') && !hasColumn(db, 'admissions', 'academic_batch')) {
+    db.exec(`ALTER TABLE admissions ADD COLUMN academic_batch TEXT NOT NULL DEFAULT '2026-2027';`);
+    db.exec(`
+      UPDATE admissions
+      SET academic_batch = COALESCE(
+        (SELECT academic_year FROM tenants WHERE tenants.id = admissions.tenant_id),
+        '2026-2027'
+      );
+    `);
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_admissions_tenant_batch ON admissions(tenant_id, academic_batch);');
 }
 
 function migrateLegacySchema(db: DatabaseSync): void {

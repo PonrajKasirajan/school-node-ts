@@ -212,6 +212,9 @@
           <div class="toolbar">
             <div class="filters">
               <input type="search" id="adm-search" class="input" placeholder="Search student, parent, app no, phone..." />
+              <select id="adm-filter-batch" class="input">
+                <option value="">All Batches</option>
+              </select>
               <select id="adm-filter-grade" class="input">
                 <option value="">All Grades</option>
               </select>
@@ -221,10 +224,15 @@
                 <option value="under_review">Under Review</option>
                 <option value="approved">Approved</option>
                 <option value="enrolled">Enrolled</option>
+                <option value="graduated">Graduated</option>
                 <option value="rejected">Rejected</option>
               </select>
             </div>
-            <button class="btn btn-primary" id="adm-new-btn">+ New Admission</button>
+            <div class="btn-group">
+              <button class="btn btn-secondary" id="adm-import-btn">📥 Import Previous Students</button>
+              <button class="btn btn-secondary" id="adm-promote-btn">🎓 Promote Batch</button>
+              <button class="btn btn-primary" id="adm-new-btn">+ New Admission</button>
+            </div>
           </div>
 
           <div class="table-wrap">
@@ -232,6 +240,7 @@
               <thead>
                 <tr>
                   <th>App No</th>
+                  <th>Batch</th>
                   <th>Student</th>
                   <th>Grade</th>
                   <th>Parent / Guardian</th>

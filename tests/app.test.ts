@@ -772,4 +772,133 @@ describe('SchoolDesk Node.ts API', () => {
     const throttled = await loginAs('rate.target', 'WrongPass@1');
     assert.equal(throttled.status, 429);
   });
+
+  it('supports academic batches, previous student CSV import, and promote-to-next-year with graduation and fee generation', async () => {
+    const batchRes = await apiFetch('/api/admissions/batches');
+    assert.equal(batchRes.status, 200);
+    const batchJson = (await batchRes.json()) as {
+      current_academic_year: string;
+      next_academic_year: string;
+      batches: string[];
+    };
+    assert.equal(batchJson.current_academic_year, '2026-2027');
+    assert.equal(batchJson.next_academic_year, '2027-2028');
+    assert.ok(batchJson.batches.includes('2025-2026'));
+
+    // Teacher cannot import or promote
+    const teacherLogin = await loginAs('teacher', 'Teacher@123');
+    const teacherImpDeny = await apiFetch(
+      '/api/admissions/import',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ csv_text: 'student_name,grade,parent_name,parent_phone\nA,Grade 1,B,9999999999' }),
+      },
+      teacherLogin.body.token
+    );
+    assert.equal(teacherImpDeny.status, 403);
+
+    // Import previous students into 2025-2026 (including Grade 4 + Grade 12 + invalid row)
+    const csvPayload = [
+      'student_name,grade,parent_name,parent_phone,parent_email,application_no,opening_due',
+      '"Ishaan Kulkarni",4,"Deepak Kulkarni",9822001100,deepak@example.com,ADM-2025-0701,3500',
+      '"Nandini Verma",Grade 12,"Ramesh Verma",9822002200,ramesh@example.com,ADM-2025-0702,0',
+      '"Incomplete Row","","NoGrade Parent",9822003300,,,0',
+    ].join('\r\n');
+
+    const impRes = await apiFetch('/api/admissions/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        csv_text: csvPayload,
+        default_batch: '2025-2026',
+        default_status: 'enrolled',
+        skip_duplicates: true,
+      }),
+    });
+    assert.equal(impRes.status, 201);
+    const impData = (await impRes.json()) as {
+      imported_count: number;
+      failed_count: number;
+      imported: Array<{ id: number; application_no: string; grade: string; academic_batch: string }>;
+    };
+    assert.equal(impData.imported_count, 2);
+    assert.equal(impData.failed_count, 1);
+    assert.equal(impData.imported[0].grade, 'Grade 4');
+    assert.equal(impData.imported[0].academic_batch, '2025-2026');
+
+    // Re-importing skips duplicates cleanly
+    const dupImpRes = await apiFetch('/api/admissions/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        csv_text: csvPayload,
+        default_batch: '2025-2026',
+        skip_duplicates: true,
+      }),
+    });
+    assert.equal(dupImpRes.status, 201);
+    const dupImpData = (await dupImpRes.json()) as { imported_count: number; skipped_count: number };
+    assert.equal(dupImpData.imported_count, 0);
+    assert.equal(dupImpData.skipped_count, 2);
+
+    // Previous opening due invoice was created
+    const ishaanLedger = await (await apiFetch('/api/fees/by-admission/ADM-2025-0701')).json() as {
+      invoices: Array<{ title: string; total_amount: number }>;
+    };
+    assert.ok(ishaanLedger.invoices.some((inv) => inv.title.includes('2025-2026') && inv.total_amount === 3500));
+
+    // Filter admissions by academic_batch=2025-2026
+    const batchListRes = await apiFetch('/api/admissions?academic_batch=2025-2026');
+    assert.equal(batchListRes.status, 200);
+    const batchList = (await batchListRes.json()) as {
+      admissions: Array<{ application_no: string; academic_batch: string }>;
+    };
+    assert.equal(batchList.admissions.length, 2);
+
+    // Promote 2025-2026 batch -> 2026-2027 (Grade 4 -> Grade 5 with Grade 5 recurring fees; Grade 12 -> graduated)
+    const promoRes = await apiFetch('/api/admissions/promote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from_batch: '2025-2026',
+        to_batch: '2026-2027',
+        autoGenerateFees: true,
+        includeOneTimeFees: false,
+        sendNotifications: true,
+      }),
+    });
+    assert.equal(promoRes.status, 200);
+    const promoData = (await promoRes.json()) as {
+      promoted_count: number;
+      graduated_count: number;
+      generated_invoices_count: number;
+      notified_count: number;
+      promoted_students: Array<{ from_grade: string; to_grade: string }>;
+      graduated_students: Array<{ from_grade: string }>;
+    };
+    assert.equal(promoData.promoted_count, 1);
+    assert.equal(promoData.graduated_count, 1);
+    assert.equal(promoData.promoted_students[0].from_grade, 'Grade 4');
+    assert.equal(promoData.promoted_students[0].to_grade, 'Grade 5');
+    assert.equal(promoData.graduated_students[0].from_grade, 'Grade 12');
+    assert.ok(promoData.generated_invoices_count >= 2);
+    assert.ok(promoData.notified_count >= 2);
+
+    // Confirm promoted student's invoices skipped one-time Admission Fee and included Grade 5 Tuition Fee
+    const afterPromoLedger = await (await apiFetch('/api/fees/by-admission/ADM-2025-0701')).json() as {
+      admission: { grade: string; academic_batch: string; status: string };
+      invoices: Array<{ title: string }>;
+    };
+    assert.equal(afterPromoLedger.admission.grade, 'Grade 5');
+    assert.equal(afterPromoLedger.admission.academic_batch, '2026-2027');
+    assert.ok(afterPromoLedger.invoices.some((i) => i.title.includes('Tuition Fee - Term 1 (2026-2027)')));
+    assert.ok(!afterPromoLedger.invoices.some((i) => i.title.includes('Admission Fee (2026-2027)')));
+
+    // Confirm Grade 12 student is marked graduated
+    const gradRes = await apiFetch(`/api/admissions/${impData.imported[1].id}`);
+    const gradData = (await gradRes.json()) as { admission: { status: string; academic_batch: string } };
+    assert.equal(gradData.admission.status, 'graduated');
+    assert.equal(gradData.admission.academic_batch, '2026-2027');
+  });
 });

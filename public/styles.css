@@ -834,3 +834,31 @@ body {
   color: var(--text-muted);
   line-height: 1.45;
 }
+
+.badge-graduated {
+  background: #ccfbf1;
+  color: #115e59;
+}
+
+.promo-preview-list {
+  max-height: 210px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  background: #f8fafc;
+}
+
+.promo-preview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 12.5px;
+}
+
+.promo-preview-row:last-child {
+  border-bottom: none;
+}

@@ -47,6 +47,7 @@ export function getExecutiveSummary(
     under_review: 0,
     approved: 0,
     enrolled: 0,
+    graduated: 0,
     rejected: 0,
   };
   for (const r of admRows) {
@@ -436,6 +437,7 @@ export function exportReportCsv(
     const data = getAdmissionsReport(db, tenantId, filter);
     const headers = [
       'Application No',
+      'Academic Batch',
       'Student Name',
       'Grade',
       'Status',
@@ -448,6 +450,7 @@ export function exportReportCsv(
     ];
     const rows = (data.records as Array<Record<string, unknown>>).map((r) => [
       r.application_no,
+      r.academic_batch,
       r.student_name,
       r.grade,
       r.status,

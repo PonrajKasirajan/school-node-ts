@@ -72,6 +72,7 @@ export type AdmissionStatus =
   | 'under_review'
   | 'approved'
   | 'enrolled'
+  | 'graduated'
   | 'rejected';
 
 export type FeeFrequency = 'one_time' | 'monthly' | 'quarterly' | 'annual';
@@ -176,6 +177,7 @@ export interface Admission {
   dob: string;
   gender: string;
   grade: string;
+  academic_batch: string;
   parent_name: string;
   parent_phone: string;
   whatsapp_number: string;
@@ -190,10 +192,12 @@ export interface Admission {
 }
 
 export interface CreateAdmissionInput {
+  application_no?: string;
   student_name: string;
   dob?: string;
   gender?: string;
   grade: string;
+  academic_batch?: string;
   parent_name: string;
   parent_phone: string;
   whatsapp_number?: string;
@@ -212,6 +216,7 @@ export interface UpdateAdmissionInput {
   dob?: string;
   gender?: string;
   grade?: string;
+  academic_batch?: string;
   parent_name?: string;
   parent_phone?: string;
   whatsapp_number?: string;
