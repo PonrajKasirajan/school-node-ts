@@ -113,6 +113,7 @@ export interface Tenant {
   academic_year: string;
   currency_symbol: string;
   logo_url: string;
+  emblem_url: string;
   address: string;
   phone: string;
   email: string;
@@ -128,6 +129,7 @@ export interface CreateTenantInput {
   academic_year?: string;
   currency_symbol?: string;
   logo_url?: string;
+  emblem_url?: string;
   address?: string;
   phone?: string;
   email?: string;
@@ -142,6 +144,7 @@ export interface UpdateTenantInput {
   academic_year?: string;
   currency_symbol?: string;
   logo_url?: string;
+  emblem_url?: string;
   address?: string;
   phone?: string;
   email?: string;
@@ -154,6 +157,7 @@ export interface SchoolSettings {
   academic_year: string;
   currency_symbol: string;
   logo_url: string;
+  emblem_url: string;
   school_address: string;
   school_phone: string;
   school_email: string;

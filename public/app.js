@@ -174,6 +174,7 @@ function applyLoginBrand(tenant) {
   const addrEl = document.getElementById('login-school-address');
   const imgEl = document.getElementById('login-logo-img');
   const fbEl = document.getElementById('login-logo-fallback');
+  const embEl = document.getElementById('login-emblem-img');
   if (nameEl) nameEl.textContent = tenant.name || 'SchoolDesk';
   if (tagEl) tagEl.textContent = `School Management Portal · AY ${tenant.academic_year || '2026-2027'}`;
   if (addrEl) addrEl.textContent = tenant.address || '';
@@ -190,6 +191,14 @@ function applyLoginBrand(tenant) {
       .slice(0, 2)
       .map((w) => w[0].toUpperCase())
       .join('') || 'SD';
+  }
+  if (embEl) {
+    if (tenant.emblem_url) {
+      embEl.src = tenant.emblem_url;
+      embEl.style.display = 'block';
+    } else {
+      embEl.style.display = 'none';
+    }
   }
 }
 
@@ -421,13 +430,115 @@ function readImageAsDataUrl(file) {
   return new Promise((resolve, reject) => {
     if (!file) return resolve('');
     if (file.size > 512 * 1024) {
-      return reject(new Error('Logo image must be under 500 KB'));
+      return reject(new Error('Image file must be under 500 KB'));
     }
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
     reader.onerror = () => reject(new Error('Failed to read image file'));
     reader.readAsDataURL(file);
   });
+}
+
+function getSchoolInitials(name) {
+  return (
+    String(name || 'SD')
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0].toUpperCase())
+      .join('') || 'SD'
+  );
+}
+
+function makePresetBrandSvg(kind, color, initials) {
+  const c = /^#[0-9a-fA-F]{6}$/.test(color || '') ? color : '#2563eb';
+  const txt = esc(initials || 'SD');
+  let svg = '';
+  if (kind === 'logo-badge') {
+    svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="${c}"/><circle cx="32" cy="22" r="10" fill="#ffffff" opacity="0.22"/><text x="32" y="40" text-anchor="middle" font-family="Arial,sans-serif" font-size="22" font-weight="700" fill="#ffffff">${txt}</text></svg>`;
+  } else if (kind === 'logo-circle') {
+    svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="${c}"/><circle cx="32" cy="32" r="24" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="2"/><text x="32" y="39" text-anchor="middle" font-family="Georgia,serif" font-size="20" font-weight="700" fill="#ffffff">${txt}</text></svg>`;
+  } else if (kind === 'logo-book') {
+    svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="${c}"/><path d="M16 20c6-2 12-1 16 3 4-4 10-5 16-3v24c-6-2-12-1-16 3-4-4-10-5-16-3V20z" fill="none" stroke="#ffffff" stroke-width="2.8" stroke-linejoin="round"/><line x1="32" y1="23" x2="32" y2="47" stroke="#ffffff" stroke-width="2.4"/></svg>`;
+  } else if (kind === 'emblem-shield') {
+    svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path d="M32 4L56 13v17c0 15.5-10.2 26.8-24 30C18.2 56.8 8 45.5 8 30V13L32 4z" fill="${c}" stroke="#f8fafc" stroke-width="2"/><path d="M32 10l18 7v12.5c0 11.8-7.6 20.5-18 23.2-10.4-2.7-18-11.4-18-23.2V17l18-7z" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1.5"/><text x="32" y="39" text-anchor="middle" font-family="Georgia,serif" font-size="16" font-weight="700" fill="#ffffff">${txt}</text></svg>`;
+  } else if (kind === 'emblem-crest') {
+    svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="#ffffff" stroke="${c}" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="${c}"/><path d="M21 26l11-6 11 6v10c0 7-4.5 12.2-11 14-6.5-1.8-11-7-11-14V26z" fill="none" stroke="#ffffff" stroke-width="1.8"/><text x="32" y="38" text-anchor="middle" font-family="Georgia,serif" font-size="13" font-weight="700" fill="#ffffff">${txt}</text></svg>`;
+  } else if (kind === 'emblem-torch') {
+    svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path d="M32 5l22 8v16c0 14-9.5 24.5-22 28C19.5 53.5 10 43 10 29V13l22-8z" fill="${c}"/><path d="M32 14c3.5 3.5 3.5 8 0 11-3.5-3-3.5-7.5 0-11z" fill="#fde047"/><rect x="29.5" y="26" width="5" height="15" rx="2" fill="#ffffff"/><path d="M21 43c3.5-2 7.5-2 11 0 3.5-2 7.5-2 11 0" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/></svg>`;
+  } else {
+    svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="27" fill="${c}"/><circle cx="32" cy="32" r="22" fill="none" stroke="#fde68a" stroke-width="2" stroke-dasharray="3 2"/><polygon points="32,14 36,24 47,24 38,31 41,42 32,35 23,42 26,31 17,24 28,24" fill="#ffffff"/></svg>`;
+  }
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+function updateBrandPreview(previewId, emptyId, url) {
+  const img = document.getElementById(previewId);
+  const empty = document.getElementById(emptyId);
+  const val = (url || '').trim();
+  if (img) {
+    if (val) {
+      img.src = val;
+      img.style.display = 'block';
+    } else {
+      img.removeAttribute('src');
+      img.style.display = 'none';
+    }
+  }
+  if (empty) {
+    empty.style.display = val ? 'none' : 'block';
+  }
+}
+
+function renderSettingsBrandPresets() {
+  const name = document.getElementById('set-school-name')?.value || state.settings.school_name || 'SD';
+  const color = document.getElementById('set-primary-color')?.value || state.settings.primary_color || '#2563eb';
+  const initials = getSchoolInitials(name);
+
+  const logoWrap = document.getElementById('logo-preset-wrap');
+  if (logoWrap) {
+    const logos = [
+      ['logo-badge', 'Rounded Badge'],
+      ['logo-circle', 'Classic Circle'],
+      ['logo-book', 'Open Book'],
+    ];
+    logoWrap.innerHTML = logos
+      .map(([kind, label]) => {
+        const uri = makePresetBrandSvg(kind, color, initials);
+        return `<button type="button" class="preset-chip" data-preset-target="logo" data-preset-kind="${kind}"><img src="${esc(uri)}" alt="" /><span>${esc(label)}</span></button>`;
+      })
+      .join('');
+    logoWrap.querySelectorAll('[data-preset-target="logo"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const uri = makePresetBrandSvg(btn.dataset.presetKind, color, initials);
+        document.getElementById('set-logo-url').value = uri;
+        updateBrandPreview('set-logo-preview', 'set-logo-empty', uri);
+      });
+    });
+  }
+
+  const embWrap = document.getElementById('emblem-preset-wrap');
+  if (embWrap) {
+    const emblems = [
+      ['emblem-shield', 'Royal Shield'],
+      ['emblem-crest', 'Seal Crest'],
+      ['emblem-torch', 'Torch & Book'],
+      ['emblem-star', 'Merit Star'],
+    ];
+    embWrap.innerHTML = emblems
+      .map(([kind, label]) => {
+        const uri = makePresetBrandSvg(kind, color, initials);
+        return `<button type="button" class="preset-chip" data-preset-target="emblem" data-preset-kind="${kind}"><img src="${esc(uri)}" alt="" /><span>${esc(label)}</span></button>`;
+      })
+      .join('');
+    embWrap.querySelectorAll('[data-preset-target="emblem"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const uri = makePresetBrandSvg(btn.dataset.presetKind, color, initials);
+        document.getElementById('set-emblem-url').value = uri;
+        updateBrandPreview('set-emblem-preview', 'set-emblem-empty', uri);
+      });
+    });
+  }
 }
 
 function schoolSignatureText() {
@@ -534,6 +645,7 @@ function applyBrandUI(settings) {
 
   const logoImg = document.getElementById('sidebar-logo-img');
   const logoFallback = document.getElementById('sidebar-logo-fallback');
+  const sideEmblem = document.getElementById('sidebar-emblem-img');
   if (settings.logo_url) {
     logoImg.src = settings.logo_url;
     logoImg.style.display = 'block';
@@ -541,13 +653,15 @@ function applyBrandUI(settings) {
   } else {
     logoImg.style.display = 'none';
     logoFallback.style.display = 'grid';
-    const initials = settings.school_name
-      .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 2)
-      .map((w) => w[0].toUpperCase())
-      .join('');
-    logoFallback.textContent = initials || 'SD';
+    logoFallback.textContent = getSchoolInitials(settings.school_name);
+  }
+  if (sideEmblem) {
+    if (settings.emblem_url) {
+      sideEmblem.src = settings.emblem_url;
+      sideEmblem.style.display = 'block';
+    } else {
+      sideEmblem.style.display = 'none';
+    }
   }
 
   if (settings.primary_color) {
@@ -570,12 +684,17 @@ function applyBrandUI(settings) {
           ? `<img src="${esc(settings.logo_url)}" alt="${esc(settings.school_name)}" />`
           : ''
       }
-      <div>
+      <div style="flex:1; min-width:0;">
         <strong style="font-size:17px;">${esc(settings.school_name)}</strong>
         <span class="muted" style="margin-left:8px;">AY ${esc(settings.academic_year)}</span>
         ${settings.school_address ? `<div class="muted">${esc(settings.school_address)}</div>` : ''}
         ${contactLine ? `<div class="muted">${contactLine}</div>` : ''}
       </div>
+      ${
+        settings.emblem_url
+          ? `<img src="${esc(settings.emblem_url)}" alt="School Emblem" style="width:48px;height:48px;object-fit:contain;border:none;border-radius:8px;margin-left:auto;" />`
+          : ''
+      }
     `;
   }
 
@@ -673,17 +792,25 @@ function openNewTenantModal() {
       </div>
       <div class="grid-2-tight">
         <div class="form-row">
-          <label>Logo URL (or upload below)</label>
-          <input type="text" name="logo_url" id="nt-logo-url" class="input" placeholder="https://..." />
+          <label>Tagline / Motto</label>
+          <input type="text" name="tagline" class="input" placeholder="e.g. Excellence in Education" />
         </div>
         <div class="form-row">
           <label>Brand Color</label>
           <input type="color" name="primary_color" class="input" value="#2563eb" style="height:36px; padding:2px 6px;" />
         </div>
       </div>
-      <div class="form-row">
-        <label>Upload Logo Image (PNG/JPG/SVG, max 500 KB)</label>
-        <input type="file" id="nt-logo-file" accept="image/*" class="input" />
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>School Logo URL</label>
+          <input type="text" name="logo_url" id="nt-logo-url" class="input" placeholder="https://... or upload below" />
+          <input type="file" id="nt-logo-file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg" class="input" />
+        </div>
+        <div class="form-row">
+          <label>School Emblem / Crest URL</label>
+          <input type="text" name="emblem_url" id="nt-emblem-url" class="input" placeholder="https://... or upload below" />
+          <input type="file" id="nt-emblem-file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg" class="input" />
+        </div>
       </div>
       <div class="form-actions">
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
@@ -702,6 +829,16 @@ function openNewTenantModal() {
     }
   });
 
+  document.getElementById('nt-emblem-file').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      document.getElementById('nt-emblem-url').value = await readImageAsDataUrl(file);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
   document.getElementById('new-tenant-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -711,12 +848,14 @@ function openNewTenantModal() {
         body: JSON.stringify({
           name: fd.get('name'),
           slug: fd.get('slug'),
+          tagline: fd.get('tagline'),
           academic_year: fd.get('academic_year'),
           currency_symbol: fd.get('currency_symbol'),
           address: fd.get('address'),
           phone: fd.get('phone'),
           email: fd.get('email'),
           logo_url: fd.get('logo_url'),
+          emblem_url: fd.get('emblem_url'),
           primary_color: fd.get('primary_color'),
         }),
       });
@@ -729,6 +868,138 @@ function openNewTenantModal() {
       await loadSettings();
       await switchView(state.activeView);
       toast(`Switched to new tenant: ${res.tenant.name}`, 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+function openEditTenantModal() {
+  const t = state.tenants.find((x) => Number(x.id) === Number(state.activeTenantId));
+  if (!t) {
+    toast('Select an active tenant first', 'error');
+    return;
+  }
+  openModal(
+    `Edit School Branding & Tenant — ${t.name}`,
+    `<form id="edit-tenant-form" class="stack-form">
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>School Name *</label>
+          <input type="text" name="name" class="input" value="${esc(t.name)}" required />
+        </div>
+        <div class="form-row">
+          <label>Tagline / Motto</label>
+          <input type="text" name="tagline" class="input" value="${esc(t.tagline || '')}" />
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Academic Year</label>
+          <input type="text" name="academic_year" class="input" value="${esc(t.academic_year || '2026-2027')}" />
+        </div>
+        <div class="form-row">
+          <label>Brand Color</label>
+          <input type="color" name="primary_color" class="input" value="${esc(t.primary_color || '#2563eb')}" style="height:36px; padding:2px 6px;" />
+        </div>
+      </div>
+      <div class="form-row">
+        <label>School Address</label>
+        <textarea name="address" class="input" rows="2">${esc(t.address || '')}</textarea>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Phone</label>
+          <input type="text" name="phone" class="input" value="${esc(t.phone || '')}" />
+        </div>
+        <div class="form-row">
+          <label>Email</label>
+          <input type="email" name="email" class="input" value="${esc(t.email || '')}" />
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <label>School Logo</label>
+            <button type="button" class="btn btn-sm btn-secondary" id="et-logo-clear">Clear</button>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <img id="et-logo-preview" src="${esc(t.logo_url || '')}" alt="" style="width:40px;height:40px;border-radius:8px;object-fit:cover;border:1px solid var(--border);display:${t.logo_url ? 'block' : 'none'};" />
+            <input type="text" name="logo_url" id="et-logo-url" class="input" value="${esc(t.logo_url || '')}" placeholder="Logo URL or upload" />
+          </div>
+          <input type="file" id="et-logo-file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg" class="input" />
+        </div>
+        <div class="form-row">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <label>School Emblem / Crest</label>
+            <button type="button" class="btn btn-sm btn-secondary" id="et-emblem-clear">Clear</button>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <img id="et-emblem-preview" src="${esc(t.emblem_url || '')}" alt="" style="width:40px;height:40px;border-radius:8px;object-fit:contain;border:1px solid var(--border);display:${t.emblem_url ? 'block' : 'none'};" />
+            <input type="text" name="emblem_url" id="et-emblem-url" class="input" value="${esc(t.emblem_url || '')}" placeholder="Emblem URL or upload" />
+          </div>
+          <input type="file" id="et-emblem-file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg" class="input" />
+        </div>
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Tenant Branding</button>
+      </div>
+    </form>`
+  );
+
+  const wirePair = (urlId, fileId, previewId, clearId) => {
+    const urlEl = document.getElementById(urlId);
+    const prevEl = document.getElementById(previewId);
+    urlEl.addEventListener('input', () => {
+      const v = urlEl.value.trim();
+      prevEl.src = v;
+      prevEl.style.display = v ? 'block' : 'none';
+    });
+    document.getElementById(fileId).addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const dataUrl = await readImageAsDataUrl(file);
+        urlEl.value = dataUrl;
+        prevEl.src = dataUrl;
+        prevEl.style.display = 'block';
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+    document.getElementById(clearId).addEventListener('click', () => {
+      urlEl.value = '';
+      prevEl.removeAttribute('src');
+      prevEl.style.display = 'none';
+    });
+  };
+  wirePair('et-logo-url', 'et-logo-file', 'et-logo-preview', 'et-logo-clear');
+  wirePair('et-emblem-url', 'et-emblem-file', 'et-emblem-preview', 'et-emblem-clear');
+
+  document.getElementById('edit-tenant-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api(`/api/tenants/${t.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: fd.get('name'),
+          tagline: fd.get('tagline'),
+          academic_year: fd.get('academic_year'),
+          address: fd.get('address'),
+          phone: fd.get('phone'),
+          email: fd.get('email'),
+          logo_url: fd.get('logo_url'),
+          emblem_url: fd.get('emblem_url'),
+          primary_color: fd.get('primary_color'),
+        }),
+      });
+      closeModal();
+      await loadTenants();
+      await loadSettings();
+      if (state.activeView === 'settings') await loadSettingsView();
+      toast('School tenant logo & emblem updated', 'success');
     } catch (err) {
       toast(err.message, 'error');
     }
@@ -1607,11 +1878,12 @@ window.openTransferCertificateModal = async function (admissionId) {
     `<div style="border:2px solid #0f172a; padding:20px; border-radius:10px; background:#fff;">
       <div style="display:flex; align-items:center; gap:14px; border-bottom:2px solid #e2e8f0; padding-bottom:12px; margin-bottom:16px;">
         ${s.logo_url ? `<img src="${esc(s.logo_url)}" style="width:54px;height:54px;object-fit:cover;border-radius:10px;" alt="Logo"/>` : ''}
-        <div>
+        <div style="flex:1; min-width:0;">
           <h2 style="margin:0; font-size:20px;">${esc(s.school_name)}</h2>
           ${s.school_address ? `<div class="muted">${esc(s.school_address)}</div>` : ''}
           <div class="muted">${esc([s.school_phone, s.school_email].filter(Boolean).join(' · '))}</div>
         </div>
+        ${s.emblem_url ? `<img src="${esc(s.emblem_url)}" style="width:58px;height:58px;object-fit:contain;margin-left:auto;" alt="School Emblem"/>` : ''}
       </div>
       <div style="text-align:center; font-weight:700; font-size:16px; letter-spacing:0.06em; margin-bottom:14px;">TRANSFER CERTIFICATE (TC)</div>
       <table class="table">
@@ -1936,10 +2208,11 @@ window.openReportCardModal = async function (admissionId) {
     `<div style="border:2px solid #1e293b; padding:18px; border-radius:10px; background:#fff;">
       <div style="display:flex; align-items:center; gap:14px; border-bottom:2px solid #e2e8f0; padding-bottom:12px; margin-bottom:14px;">
         ${s.logo_url ? `<img src="${esc(s.logo_url)}" style="width:50px;height:50px;object-fit:cover;border-radius:10px;" alt="Logo"/>` : ''}
-        <div>
+        <div style="flex:1; min-width:0;">
           <h2 style="margin:0; font-size:19px;">${esc(s.school_name)}</h2>
           ${s.school_address ? `<div class="muted">${esc(s.school_address)}</div>` : ''}
         </div>
+        ${s.emblem_url ? `<img src="${esc(s.emblem_url)}" style="width:50px;height:50px;object-fit:contain;margin-left:auto;" alt="School Emblem"/>` : ''}
       </div>
       <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:12px; font-size:13px;">
         <div><strong>Student:</strong> ${esc(st.student_name)} (<code>${esc(st.application_no)}</code>)</div>
@@ -2031,11 +2304,12 @@ window.openStudentIdCardModal = async function (admissionId) {
     `Student ID Card — ${a.application_no}`,
     `<div style="max-width:360px; margin:0 auto; border:2px solid ${esc(accent)}; border-radius:14px; overflow:hidden; background:#fff; box-shadow:0 8px 24px rgba(0,0,0,0.12);">
       <div style="background:${esc(accent)}; color:#fff; padding:14px; display:flex; align-items:center; gap:10px;">
-        ${s.logo_url ? `<img src="${esc(s.logo_url)}" style="width:40px;height:40px;object-fit:cover;border-radius:8px;background:#fff;" alt="Logo"/>` : ''}
-        <div>
+        ${s.logo_url ? `<img src="${esc(s.logo_url)}" style="width:40px;height:40px;object-fit:cover;border-radius:8px;background:#fff;flex-shrink:0;" alt="Logo"/>` : ''}
+        <div style="flex:1; min-width:0;">
           <div style="font-weight:700; font-size:14px;">${esc(s.school_name)}</div>
           <div style="font-size:11px; opacity:0.9;">STUDENT IDENTITY CARD · AY ${esc(a.academic_batch || s.academic_year)}</div>
         </div>
+        ${s.emblem_url ? `<img src="${esc(s.emblem_url)}" style="width:34px;height:34px;object-fit:contain;background:rgba(255,255,255,0.92);border-radius:6px;padding:2px;flex-shrink:0;" alt="Emblem"/>` : ''}
       </div>
       <div style="padding:16px; display:flex; gap:14px; align-items:center;">
         <div style="width:70px; height:84px; border-radius:10px; border:1px solid #cbd5e1; background:#f1f5f9; display:grid; place-items:center; font-size:22px; font-weight:700; color:#334155; flex-shrink:0;">${esc(initials)}</div>
@@ -2069,11 +2343,12 @@ window.openStaffIdCardModal = function (staffId) {
     `Staff ID Card — ${st.emp_code}`,
     `<div style="max-width:360px; margin:0 auto; border:2px solid ${esc(accent)}; border-radius:14px; overflow:hidden; background:#fff; box-shadow:0 8px 24px rgba(0,0,0,0.12);">
       <div style="background:${esc(accent)}; color:#fff; padding:14px; display:flex; align-items:center; gap:10px;">
-        ${s.logo_url ? `<img src="${esc(s.logo_url)}" style="width:40px;height:40px;object-fit:cover;border-radius:8px;background:#fff;" alt="Logo"/>` : ''}
-        <div>
+        ${s.logo_url ? `<img src="${esc(s.logo_url)}" style="width:40px;height:40px;object-fit:cover;border-radius:8px;background:#fff;flex-shrink:0;" alt="Logo"/>` : ''}
+        <div style="flex:1; min-width:0;">
           <div style="font-weight:700; font-size:14px;">${esc(s.school_name)}</div>
           <div style="font-size:11px; opacity:0.9;">FACULTY &amp; STAFF IDENTITY CARD</div>
         </div>
+        ${s.emblem_url ? `<img src="${esc(s.emblem_url)}" style="width:34px;height:34px;object-fit:contain;background:rgba(255,255,255,0.92);border-radius:6px;padding:2px;flex-shrink:0;" alt="Emblem"/>` : ''}
       </div>
       <div style="padding:16px; display:flex; gap:14px; align-items:center;">
         <div style="width:70px; height:84px; border-radius:10px; border:1px solid #cbd5e1; background:#f1f5f9; display:grid; place-items:center; font-size:22px; font-weight:700; color:#334155; flex-shrink:0;">${esc(initials)}</div>
@@ -3020,9 +3295,12 @@ window.openReceiptModal = function (paymentId) {
             ${receiptContact ? `<div class="muted">${receiptContact}</div>` : ''}
           </div>
         </div>
-        <div style="text-align:right; flex-shrink:0;">
-          <div><strong>OFFICIAL FEE RECEIPT</strong></div>
-          <code>${esc(p.receipt_no)}</code>
+        <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
+          ${s.emblem_url ? `<img src="${esc(s.emblem_url)}" alt="School Emblem" style="width:44px;height:44px;object-fit:contain;" />` : ''}
+          <div style="text-align:right;">
+            <div><strong>OFFICIAL FEE RECEIPT</strong></div>
+            <code>${esc(p.receipt_no)}</code>
+          </div>
         </div>
       </div>
       <hr class="divider" />
@@ -3528,13 +3806,10 @@ async function loadSettingsView() {
   document.getElementById('set-school-website').value = s.school_website || '';
   document.getElementById('set-primary-color').value = s.primary_color || '#2563eb';
   document.getElementById('set-logo-url').value = s.logo_url || '';
-  const logoPreview = document.getElementById('set-logo-preview');
-  if (s.logo_url) {
-    logoPreview.src = s.logo_url;
-    logoPreview.style.display = 'block';
-  } else {
-    logoPreview.style.display = 'none';
-  }
+  updateBrandPreview('set-logo-preview', 'set-logo-empty', s.logo_url || '');
+  document.getElementById('set-emblem-url').value = s.emblem_url || '';
+  updateBrandPreview('set-emblem-preview', 'set-emblem-empty', s.emblem_url || '');
+  renderSettingsBrandPresets();
   document.getElementById('set-wa-mode').value = s.whatsapp_mode;
   document.getElementById('set-wa-phone-id').value = s.whatsapp_phone_number_id;
   document.getElementById('set-wa-version').value = s.whatsapp_api_version;
@@ -3894,10 +4169,11 @@ window.openRelievingLetterModal = function (staffId) {
     `<div style="border:2px solid #0f172a; padding:20px; border-radius:10px; background:#fff;">
       <div style="display:flex; align-items:center; gap:14px; border-bottom:2px solid #e2e8f0; padding-bottom:12px; margin-bottom:16px;">
         ${sch.logo_url ? `<img src="${esc(sch.logo_url)}" style="width:50px;height:50px;object-fit:cover;border-radius:10px;" alt="Logo"/>` : ''}
-        <div>
+        <div style="flex:1; min-width:0;">
           <h2 style="margin:0; font-size:19px;">${esc(sch.school_name)}</h2>
           ${sch.school_address ? `<div class="muted">${esc(sch.school_address)}</div>` : ''}
         </div>
+        ${sch.emblem_url ? `<img src="${esc(sch.emblem_url)}" style="width:52px;height:52px;object-fit:contain;margin-left:auto;" alt="School Emblem"/>` : ''}
       </div>
       <div style="text-align:center; font-weight:700; font-size:16px; letter-spacing:0.06em; margin-bottom:14px;">EXPERIENCE &amp; RELIEVING CERTIFICATE</div>
       <p style="line-height:1.6;">
@@ -4413,31 +4689,44 @@ function bindEvents() {
   });
 
   document.getElementById('new-tenant-btn').addEventListener('click', openNewTenantModal);
+  const editTenantBtn = document.getElementById('edit-tenant-btn');
+  if (editTenantBtn) editTenantBtn.addEventListener('click', openEditTenantModal);
 
-  document.getElementById('set-logo-url').addEventListener('input', (e) => {
-    const val = e.target.value.trim();
-    const preview = document.getElementById('set-logo-preview');
-    if (val) {
-      preview.src = val;
-      preview.style.display = 'block';
-    } else {
-      preview.style.display = 'none';
+  const wireSettingsImageField = (urlId, fileId, previewId, emptyId, clearId) => {
+    const urlEl = document.getElementById(urlId);
+    if (!urlEl) return;
+    urlEl.addEventListener('input', () => {
+      updateBrandPreview(previewId, emptyId, urlEl.value);
+    });
+    const fileEl = document.getElementById(fileId);
+    if (fileEl) {
+      fileEl.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          const dataUrl = await readImageAsDataUrl(file);
+          urlEl.value = dataUrl;
+          updateBrandPreview(previewId, emptyId, dataUrl);
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
     }
-  });
-
-  document.getElementById('set-logo-file').addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const dataUrl = await readImageAsDataUrl(file);
-      document.getElementById('set-logo-url').value = dataUrl;
-      const preview = document.getElementById('set-logo-preview');
-      preview.src = dataUrl;
-      preview.style.display = 'block';
-    } catch (err) {
-      toast(err.message, 'error');
+    const clearEl = document.getElementById(clearId);
+    if (clearEl) {
+      clearEl.addEventListener('click', () => {
+        urlEl.value = '';
+        if (fileEl) fileEl.value = '';
+        updateBrandPreview(previewId, emptyId, '');
+      });
     }
-  });
+  };
+  wireSettingsImageField('set-logo-url', 'set-logo-file', 'set-logo-preview', 'set-logo-empty', 'set-logo-clear-btn');
+  wireSettingsImageField('set-emblem-url', 'set-emblem-file', 'set-emblem-preview', 'set-emblem-empty', 'set-emblem-clear-btn');
+  const setColorEl = document.getElementById('set-primary-color');
+  if (setColorEl) setColorEl.addEventListener('input', renderSettingsBrandPresets);
+  const setNameEl = document.getElementById('set-school-name');
+  if (setNameEl) setNameEl.addEventListener('input', renderSettingsBrandPresets);
 
   document.getElementById('quick-admission-btn').addEventListener('click', openNewAdmissionModal);
   document.getElementById('adm-new-btn').addEventListener('click', openNewAdmissionModal);
@@ -4775,6 +5064,7 @@ function bindEvents() {
           school_website: document.getElementById('set-school-website').value,
           primary_color: document.getElementById('set-primary-color').value,
           logo_url: document.getElementById('set-logo-url').value,
+          emblem_url: document.getElementById('set-emblem-url').value,
           whatsapp_default_country_code: document.getElementById('set-country-code').value,
           whatsapp_mode: document.getElementById('set-wa-mode').value,
           whatsapp_phone_number_id: document.getElementById('set-wa-phone-id').value,

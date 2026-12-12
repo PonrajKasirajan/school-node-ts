@@ -80,7 +80,7 @@ export async function readJsonBody(
 ): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let size = 0;
-  const maxBytes = 1024 * 1024; // 1 MB limit
+  const maxBytes = 2 * 1024 * 1024; // 2 MB limit
 
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);

@@ -15,10 +15,11 @@
         <div class="login-brand">
           <img id="login-logo-img" class="brand-logo" alt="School Logo" style="display:none; width:60px; height:60px;" />
           <div id="login-logo-fallback" class="brand-mark" style="width:60px; height:60px; font-size:20px;">SD</div>
-          <div>
+          <div style="min-width:0; flex:1;">
             <h1 id="login-school-name" style="margin:0; font-size:22px; color:#fff;">SchoolDesk</h1>
             <div id="login-school-tagline" style="color:#cbd5e1; font-size:13px; margin-top:3px;">Integrated School Management Portal</div>
           </div>
+          <img id="login-emblem-img" class="brand-emblem" alt="School Emblem" style="display:none;" />
         </div>
         <div id="login-school-address" class="login-hero-addr"></div>
 
@@ -90,17 +91,19 @@
       <div class="brand">
         <img id="sidebar-logo-img" class="brand-logo" alt="School Logo" style="display:none;" />
         <div class="brand-mark" id="sidebar-logo-fallback">SD</div>
-        <div style="min-width:0;">
+        <div style="min-width:0; flex:1;">
           <div class="brand-title" id="sidebar-school-name">Greenfield Public School</div>
           <div class="brand-sub" id="sidebar-academic-year">AY 2026-2027</div>
           <div class="brand-addr" id="sidebar-school-address"></div>
         </div>
+        <img id="sidebar-emblem-img" class="brand-emblem-mini" alt="School Emblem" style="display:none;" />
       </div>
 
       <div class="tenant-box" id="tenant-box" style="display:none;">
         <label class="tenant-label" for="tenant-switcher">Active School Tenant (Super Admin)</label>
-        <div style="display:flex; gap:6px;">
+        <div style="display:flex; gap:5px;">
           <select id="tenant-switcher" class="tenant-select"></select>
+          <button type="button" class="btn btn-sm btn-secondary" id="edit-tenant-btn" title="Edit Active School Logo, Emblem & Profile" style="padding:5px 7px;">Edit</button>
           <button type="button" class="btn btn-sm btn-secondary" id="new-tenant-btn" title="Add New School Tenant" style="padding:5px 8px;">+</button>
         </div>
       </div>
@@ -1054,9 +1057,9 @@ Regards,
 
       <!-- VIEW: SETTINGS -->
       <section class="view" id="view-settings">
-        <div class="card" style="max-width: 720px;">
+        <div class="card" style="max-width: 820px;">
           <div class="card-header">
-            <h2>School &amp; WhatsApp Configuration</h2>
+            <h2>School Branding, Profile &amp; Communication Setup</h2>
           </div>
           <form id="settings-form" class="stack-form">
             <div class="grid-2-tight">
@@ -1103,12 +1106,50 @@ Regards,
                 <input type="color" id="set-primary-color" class="input" style="height:36px; padding:2px 6px;" value="#2563eb" />
               </div>
             </div>
-            <div class="form-row">
-              <label>School Logo (Upload image or paste URL — shown in header, receipts, reports &amp; emails)</label>
-              <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-                <img id="set-logo-preview" alt="Logo preview" style="width:44px;height:44px;border-radius:8px;object-fit:cover;border:1px solid var(--border);display:none;" />
-                <input type="text" id="set-logo-url" class="input" style="flex:1; min-width:200px;" placeholder="https://... or upload an image file" />
-                <input type="file" id="set-logo-file" accept="image/*" class="input" style="max-width:210px;" />
+
+            <div class="branding-grid">
+              <div class="branding-card">
+                <div class="branding-card-head">
+                  <div class="branding-preview-box">
+                    <img id="set-logo-preview" alt="Logo preview" style="display:none;" />
+                    <span id="set-logo-empty" class="muted" style="font-size:11px;">No Logo</span>
+                  </div>
+                  <div style="flex:1; min-width:0;">
+                    <div style="font-weight:700; font-size:13.5px;">School Logo</div>
+                    <div class="muted">Shown in sidebar, portal header, receipts, ID cards &amp; emails (PNG/JPG/SVG, max 500 KB)</div>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-secondary" id="set-logo-clear-btn">Clear</button>
+                </div>
+                <input type="text" id="set-logo-url" class="input" placeholder="Paste logo image URL or upload below" />
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                  <input type="file" id="set-logo-file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg,.png,.jpg,.jpeg,.webp" class="input" style="flex:1; min-width:180px;" />
+                </div>
+                <div class="branding-presets">
+                  <span class="muted" style="font-size:11px;">Quick Presets:</span>
+                  <div id="logo-preset-wrap" class="branding-preset-list"></div>
+                </div>
+              </div>
+
+              <div class="branding-card">
+                <div class="branding-card-head">
+                  <div class="branding-preview-box is-emblem">
+                    <img id="set-emblem-preview" alt="Emblem preview" style="display:none;" />
+                    <span id="set-emblem-empty" class="muted" style="font-size:11px;">No Emblem</span>
+                  </div>
+                  <div style="flex:1; min-width:0;">
+                    <div style="font-weight:700; font-size:13.5px;">School Emblem / Official Crest</div>
+                    <div class="muted">Appears on login screen, report letterhead, TC, relieving letters &amp; ID cards</div>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-secondary" id="set-emblem-clear-btn">Clear</button>
+                </div>
+                <input type="text" id="set-emblem-url" class="input" placeholder="Paste emblem image URL or upload crest" />
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                  <input type="file" id="set-emblem-file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg,.png,.jpg,.jpeg,.webp" class="input" style="flex:1; min-width:180px;" />
+                </div>
+                <div class="branding-presets">
+                  <span class="muted" style="font-size:11px;">Crest Presets:</span>
+                  <div id="emblem-preset-wrap" class="branding-preset-list"></div>
+                </div>
               </div>
             </div>
             <hr class="divider" />

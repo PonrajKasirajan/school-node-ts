@@ -34,15 +34,16 @@ export function createTenant(db: DatabaseSync, input: CreateTenantInput): Tenant
   }
 
   const safeLogo = sanitizeSafeUrl(input.logo_url, { allowDataImage: true });
+  const safeEmblem = sanitizeSafeUrl(input.emblem_url, { allowDataImage: true });
   const safeWebsite = sanitizeSafeUrl(input.website);
 
   const now = new Date().toISOString();
   const info = db
     .prepare(
       `INSERT INTO tenants (
-        slug, name, tagline, academic_year, currency_symbol, logo_url,
+        slug, name, tagline, academic_year, currency_symbol, logo_url, emblem_url,
         address, phone, email, website, primary_color, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       slug,
@@ -51,6 +52,7 @@ export function createTenant(db: DatabaseSync, input: CreateTenantInput): Tenant
       input.academic_year?.trim() || '2026-2027',
       input.currency_symbol?.trim() || '₹',
       safeLogo,
+      safeEmblem,
       input.address?.trim() ?? '',
       input.phone?.trim() ?? '',
       input.email?.trim() ?? '',
@@ -99,6 +101,10 @@ export function updateTenant(
     input.logo_url !== undefined
       ? sanitizeSafeUrl(input.logo_url, { allowDataImage: true })
       : existing.logo_url;
+  const nextEmblem =
+    input.emblem_url !== undefined
+      ? sanitizeSafeUrl(input.emblem_url, { allowDataImage: true })
+      : (existing.emblem_url ?? '');
   const nextAddress = input.address !== undefined ? input.address.trim() : existing.address;
   const nextPhone = input.phone !== undefined ? input.phone.trim() : existing.phone;
   const nextEmail = input.email !== undefined ? input.email.trim() : existing.email;
@@ -109,7 +115,7 @@ export function updateTenant(
 
   db.prepare(
     `UPDATE tenants
-     SET name = ?, tagline = ?, academic_year = ?, currency_symbol = ?, logo_url = ?,
+     SET name = ?, tagline = ?, academic_year = ?, currency_symbol = ?, logo_url = ?, emblem_url = ?,
          address = ?, phone = ?, email = ?, website = ?, primary_color = ?
      WHERE id = ?`
   ).run(
@@ -118,6 +124,7 @@ export function updateTenant(
     nextAcademicYear,
     nextCurrency,
     nextLogo,
+    nextEmblem,
     nextAddress,
     nextPhone,
     nextEmail,
@@ -135,6 +142,7 @@ export function updateTenant(
     ['academic_year', nextAcademicYear],
     ['currency_symbol', nextCurrency],
     ['logo_url', nextLogo],
+    ['emblem_url', nextEmblem],
     ['school_address', nextAddress],
     ['school_phone', nextPhone],
     ['school_email', nextEmail],

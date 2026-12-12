@@ -164,6 +164,7 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
         tagline: tenant.tagline,
         academic_year: tenant.academic_year,
         logo_url: tenant.logo_url,
+        emblem_url: tenant.emblem_url,
         address: tenant.address,
         phone: tenant.phone,
         email: tenant.email,

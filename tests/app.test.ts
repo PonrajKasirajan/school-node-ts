@@ -1274,4 +1274,110 @@ describe('SchoolDesk Node.ts API', () => {
     );
     assert.equal(demoCrossDeny.status, 403);
   });
+
+  it('supports School Logo and Official Emblem updates, SVG base64 validation, and auth context branding', async () => {
+    // 1. Public /api/auth/context exposes both logo_url and emblem_url for login screen branding
+    const ctxRes = await fetch(`${baseUrl}/api/auth/context?tenant=butterfly-kids`);
+    assert.equal(ctxRes.status, 200);
+    const ctxData = (await ctxRes.json()) as {
+      tenant: { slug: string; logo_url: string; emblem_url: string };
+    };
+    assert.equal(ctxData.tenant.slug, 'butterfly-kids');
+    assert.ok(ctxData.tenant.logo_url.startsWith('data:image/svg+xml'));
+    assert.ok(ctxData.tenant.emblem_url.startsWith('data:image/svg+xml'));
+
+    // 2. School Admin can upload/update custom SVG base64 Logo & Emblem via PUT /api/settings
+    const adminLogin = await loginAs('admin', 'Admin@123');
+    assert.equal(adminLogin.status, 200);
+    const adminToken = adminLogin.body.token!;
+
+    const safeSvgB64 = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="#16a34a"/></svg>',
+      'utf8'
+    ).toString('base64');
+    const emblemDataUri = `data:image/svg+xml;base64,${safeSvgB64}`;
+
+    const updSettingsRes = await apiFetch(
+      '/api/settings',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          emblem_url: emblemDataUri,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(updSettingsRes.status, 200);
+    const updSettingsData = (await updSettingsRes.json()) as {
+      settings: { logo_url: string; emblem_url: string };
+    };
+    assert.equal(updSettingsData.settings.emblem_url, emblemDataUri);
+
+    // Verify GET /api/settings & /api/auth/context immediately reflect synced tenant.emblem_url
+    const getSettingsRes = await apiFetch('/api/settings', {}, adminToken);
+    assert.equal(getSettingsRes.status, 200);
+    const getSettingsData = (await getSettingsRes.json()) as {
+      settings: { emblem_url: string };
+      tenant: { emblem_url: string };
+    };
+    assert.equal(getSettingsData.settings.emblem_url, emblemDataUri);
+    assert.equal(getSettingsData.tenant.emblem_url, emblemDataUri);
+    const ctxUpdatedRes = await fetch(`${baseUrl}/api/auth/context?tenant=schooldesk-node-ts`);
+    assert.equal(ctxUpdatedRes.status, 200);
+    const ctxUpdated = (await ctxUpdatedRes.json()) as {
+      tenant: { emblem_url: string };
+    };
+    assert.equal(ctxUpdated.tenant.emblem_url, emblemDataUri);
+
+    // 3. XSS inside base64 SVG emblem must be rejected
+    const xssSvgB64 = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+      'utf8'
+    ).toString('base64');
+    const badSvgRes = await apiFetch(
+      '/api/settings',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          emblem_url: `data:image/svg+xml;base64,${xssSvgB64}`,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(badSvgRes.status, 400);
+
+    // 4. Super Admin can update tenant logo & emblem via PATCH /api/tenants/:id
+    const patchRes = await apiFetch('/api/tenants/2', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        emblem_url: 'https://example.com/butterfly-emblem.png',
+      }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patchData = (await patchRes.json()) as { tenant: { emblem_url: string } };
+    assert.equal(patchData.tenant.emblem_url, 'https://example.com/butterfly-emblem.png');
+
+    // Verify GET /api/settings?tenant=butterfly-kids matches synced emblem_url
+    const bkSettingsRes = await apiFetch('/api/settings?tenant=butterfly-kids');
+    assert.equal(bkSettingsRes.status, 200);
+    const bkSettings = (await bkSettingsRes.json()) as { settings: { emblem_url: string } };
+    assert.equal(bkSettings.settings.emblem_url, 'https://example.com/butterfly-emblem.png');
+
+    // 5. Clearing emblem_url to empty string works cleanly
+    const clearRes = await apiFetch(
+      '/api/settings',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ emblem_url: '' }),
+      },
+      adminToken
+    );
+    assert.equal(clearRes.status, 200);
+    const clearData = (await clearRes.json()) as { settings: { emblem_url: string } };
+    assert.equal(clearData.settings.emblem_url, '');
+  });
 });

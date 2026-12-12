@@ -25,9 +25,18 @@ function makeSvgLogoDataUri(bg: string, label: string, accent: string): string {
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
+function makeSvgEmblemDataUri(primary: string, label: string, accent: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path d="M32 4L56 13v17c0 15.5-10.2 26.8-24 30C18.2 56.8 8 45.5 8 30V13L32 4z" fill="${primary}" stroke="${accent}" stroke-width="2.5"/><path d="M32 10l18 7v12.5c0 11.8-7.6 20.5-18 23.2-10.4-2.7-18-11.4-18-23.2V17l18-7z" fill="none" stroke="#ffffff" stroke-opacity="0.35" stroke-width="1.5"/><text x="32" y="38" text-anchor="middle" font-family="Georgia,serif" font-size="16" font-weight="700" fill="#ffffff">${label}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
 export const DEFAULT_GREENFIELD_LOGO = makeSvgLogoDataUri('#2563eb', 'GF', '#93c5fd');
 export const DEFAULT_BUTTERFLY_LOGO = makeSvgLogoDataUri('#db2777', 'BK', '#fbcfe8');
 export const DEFAULT_DEMO_LOGO = makeSvgLogoDataUri('#0284c7', 'DM', '#bae6fd');
+
+export const DEFAULT_GREENFIELD_EMBLEM = makeSvgEmblemDataUri('#1e40af', 'GF', '#93c5fd');
+export const DEFAULT_BUTTERFLY_EMBLEM = makeSvgEmblemDataUri('#9d174d', 'BK', '#fbcfe8');
+export const DEFAULT_DEMO_EMBLEM = makeSvgEmblemDataUri('#0369a1', 'DM', '#bae6fd');
 
 export function sanitizeSafeUrl(
   raw: string | undefined,
@@ -52,15 +61,24 @@ export function sanitizeSafeUrl(
   }
 
   if (options.allowDataImage && /^data:image\//i.test(val)) {
-    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i.test(val)) {
+    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=\s]+$/i.test(val)) {
       return val;
     }
     if (/^data:image\/svg\+xml/i.test(val)) {
       let decoded = val;
-      try {
-        decoded = decodeURIComponent(val);
-      } catch {
-        // Keep raw if partially encoded
+      const b64Match = val.match(/^data:image\/svg\+xml[^,]*;base64,([a-z0-9+/=\s]+)$/i);
+      if (b64Match) {
+        try {
+          decoded = Buffer.from(b64Match[1].replace(/\s+/g, ''), 'base64').toString('utf8');
+        } catch {
+          throw new Error('Invalid base64 SVG image');
+        }
+      } else {
+        try {
+          decoded = decodeURIComponent(val);
+        } catch {
+          // Keep raw if partially encoded
+        }
       }
       if (/(<script|javascript:|vbscript:|on[a-z]+\s*=)/i.test(decoded)) {
         throw new Error('Unsafe SVG image content rejected');
@@ -126,6 +144,7 @@ function initSchema(db: DatabaseSync): void {
       academic_year TEXT NOT NULL DEFAULT '2026-2027',
       currency_symbol TEXT NOT NULL DEFAULT '₹',
       logo_url TEXT NOT NULL DEFAULT '',
+      emblem_url TEXT NOT NULL DEFAULT '',
       address TEXT NOT NULL DEFAULT '',
       phone TEXT NOT NULL DEFAULT '',
       email TEXT NOT NULL DEFAULT '',
@@ -134,6 +153,10 @@ function initSchema(db: DatabaseSync): void {
       created_at TEXT NOT NULL
     );
   `);
+
+  if (tableExists(db, 'tenants') && !hasColumn(db, 'tenants', 'emblem_url')) {
+    db.exec("ALTER TABLE tenants ADD COLUMN emblem_url TEXT NOT NULL DEFAULT '';");
+  }
 
   // Migrate legacy single-tenant DB or single-column UNIQUE constraints
   if (
@@ -470,9 +493,9 @@ function migrateLegacySchema(db: DatabaseSync): void {
     const info = db
       .prepare(
         `INSERT INTO tenants (
-          slug, name, tagline, academic_year, currency_symbol, logo_url,
+          slug, name, tagline, academic_year, currency_symbol, logo_url, emblem_url,
           address, phone, email, website, primary_color, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         'schooldesk-node-ts',
@@ -481,6 +504,7 @@ function migrateLegacySchema(db: DatabaseSync): void {
         legacyMap.academic_year ?? '2026-2027',
         legacyMap.currency_symbol ?? '₹',
         DEFAULT_GREENFIELD_LOGO,
+        DEFAULT_GREENFIELD_EMBLEM,
         '14 Knowledge Park Avenue, Sector 4, Bengaluru 560001',
         '+91 80 4123 7890',
         legacyMap.smtp_from ?? 'admissions@greenfieldschool.edu',
@@ -627,6 +651,7 @@ export function seedTenantDefaultSettings(db: DatabaseSync, tenant: Tenant): voi
     academic_year: tenant.academic_year,
     currency_symbol: tenant.currency_symbol,
     logo_url: tenant.logo_url,
+    emblem_url: tenant.emblem_url ?? '',
     school_address: tenant.address,
     school_phone: tenant.phone,
     school_email: tenant.email,
@@ -661,9 +686,9 @@ function seedDefaults(db: DatabaseSync): void {
   if (tenantCount.cnt === 0) {
     db.prepare(
       `INSERT INTO tenants (
-        slug, name, tagline, academic_year, currency_symbol, logo_url,
+        slug, name, tagline, academic_year, currency_symbol, logo_url, emblem_url,
         address, phone, email, website, primary_color, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       'schooldesk-node-ts',
       'Greenfield Public School',
@@ -671,6 +696,7 @@ function seedDefaults(db: DatabaseSync): void {
       '2026-2027',
       '₹',
       DEFAULT_GREENFIELD_LOGO,
+      DEFAULT_GREENFIELD_EMBLEM,
       '14 Knowledge Park Avenue, Sector 4, Bengaluru 560001',
       '+91 80 4123 7890',
       'admissions@greenfieldschool.edu',
@@ -687,9 +713,9 @@ function seedDefaults(db: DatabaseSync): void {
   if (!bkExists) {
     db.prepare(
       `INSERT INTO tenants (
-        slug, name, tagline, academic_year, currency_symbol, logo_url,
+        slug, name, tagline, academic_year, currency_symbol, logo_url, emblem_url,
         address, phone, email, website, primary_color, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       'butterfly-kids',
       'Butterfly Kids Pre-School',
@@ -697,6 +723,7 @@ function seedDefaults(db: DatabaseSync): void {
       '2026-2027',
       '₹',
       DEFAULT_BUTTERFLY_LOGO,
+      DEFAULT_BUTTERFLY_EMBLEM,
       '42 Blossom Garden Road, Anna Nagar, Chennai 600040',
       '+91 98400 11223',
       'hello@butterflykids.edu.in',
@@ -713,9 +740,9 @@ function seedDefaults(db: DatabaseSync): void {
   if (!demoExists) {
     db.prepare(
       `INSERT INTO tenants (
-        slug, name, tagline, academic_year, currency_symbol, logo_url,
+        slug, name, tagline, academic_year, currency_symbol, logo_url, emblem_url,
         address, phone, email, website, primary_color, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       'demo',
       'Demo International School',
@@ -723,6 +750,7 @@ function seedDefaults(db: DatabaseSync): void {
       '2026-2027',
       '₹',
       DEFAULT_DEMO_LOGO,
+      DEFAULT_DEMO_EMBLEM,
       '100 Campus Innovation Drive, Demo City 500001',
       '+91 90000 12345',
       'demo@schooldesk.local',
@@ -730,6 +758,26 @@ function seedDefaults(db: DatabaseSync): void {
       '#0284c7',
       now
     );
+  }
+
+  // Backfill default school emblems on upgraded existing DBs when not yet configured
+  const defaultEmblems: Record<string, string> = {
+    'schooldesk-node-ts': DEFAULT_GREENFIELD_EMBLEM,
+    'butterfly-kids': DEFAULT_BUTTERFLY_EMBLEM,
+    demo: DEFAULT_DEMO_EMBLEM,
+  };
+  for (const [slug, emblemUri] of Object.entries(defaultEmblems)) {
+    const existingT = db
+      .prepare('SELECT id, emblem_url FROM tenants WHERE slug = ?')
+      .get(slug) as { id: number; emblem_url: string } | undefined;
+    if (existingT && !existingT.emblem_url) {
+      const settingRow = db
+        .prepare("SELECT value FROM settings WHERE tenant_id = ? AND key = 'emblem_url'")
+        .get(existingT.id) as { value: string } | undefined;
+      if (!settingRow) {
+        db.prepare('UPDATE tenants SET emblem_url = ? WHERE id = ?').run(emblemUri, existingT.id);
+      }
+    }
   }
 
   const allTenants = db.prepare('SELECT * FROM tenants ORDER BY id ASC').all() as unknown as Tenant[];
@@ -1395,6 +1443,7 @@ export function getSettings(db: DatabaseSync, tenantId: number): SchoolSettings 
     academic_year: tenant?.academic_year ?? map.academic_year ?? '2026-2027',
     currency_symbol: tenant?.currency_symbol ?? map.currency_symbol ?? '₹',
     logo_url: tenant?.logo_url ?? map.logo_url ?? '',
+    emblem_url: tenant?.emblem_url ?? map.emblem_url ?? '',
     school_address: tenant?.address ?? map.school_address ?? '',
     school_phone: tenant?.phone ?? map.school_phone ?? '',
     school_email: tenant?.email ?? map.school_email ?? '',
@@ -1428,6 +1477,7 @@ export function updateSettings(
     'academic_year',
     'currency_symbol',
     'logo_url',
+    'emblem_url',
     'school_address',
     'school_phone',
     'school_email',
@@ -1456,7 +1506,7 @@ export function updateSettings(
       ) {
         continue;
       }
-      if (key === 'logo_url') {
+      if (key === 'logo_url' || key === 'emblem_url') {
         upsert.run(tenantId, key, sanitizeSafeUrl(String(val), { allowDataImage: true }));
         continue;
       }
@@ -1475,13 +1525,17 @@ export function updateSettings(
       patch.logo_url !== undefined
         ? sanitizeSafeUrl(patch.logo_url, { allowDataImage: true })
         : current.logo_url;
+    const safeEmblem =
+      patch.emblem_url !== undefined
+        ? sanitizeSafeUrl(patch.emblem_url, { allowDataImage: true })
+        : (current.emblem_url ?? '');
     const safeWebsite =
       patch.school_website !== undefined
         ? sanitizeSafeUrl(patch.school_website)
         : current.website;
     db.prepare(
       `UPDATE tenants
-       SET name = ?, academic_year = ?, currency_symbol = ?, logo_url = ?,
+       SET name = ?, academic_year = ?, currency_symbol = ?, logo_url = ?, emblem_url = ?,
            address = ?, phone = ?, email = ?, website = ?, primary_color = ?
        WHERE id = ?`
     ).run(
@@ -1489,6 +1543,7 @@ export function updateSettings(
       patch.academic_year?.trim() || current.academic_year,
       patch.currency_symbol?.trim() || current.currency_symbol,
       safeLogo,
+      safeEmblem,
       patch.school_address !== undefined ? patch.school_address.trim() : current.address,
       patch.school_phone !== undefined ? patch.school_phone.trim() : current.phone,
       patch.school_email !== undefined ? patch.school_email.trim() : current.email,
