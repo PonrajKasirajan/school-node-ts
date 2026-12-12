@@ -73,7 +73,11 @@ export type AdmissionStatus =
   | 'approved'
   | 'enrolled'
   | 'graduated'
+  | 'left'
   | 'rejected';
+
+export type StaffHrStatus = 'active' | 'left';
+export type AttendanceStatus = 'present' | 'absent' | 'late' | 'leave';
 
 export type FeeFrequency = 'one_time' | 'monthly' | 'quarterly' | 'annual';
 
@@ -186,6 +190,10 @@ export interface Admission {
   previous_school: string;
   status: AdmissionStatus;
   notes: string;
+  tc_number?: string;
+  left_date?: string;
+  leaving_reason?: string;
+  conduct_remark?: string;
   applied_at: string;
   enrolled_at: string | null;
   updated_at: string;
@@ -332,6 +340,84 @@ export interface SendEmailInput {
   category?: WhatsAppCategory;
   subject: string;
   message_body: string;
+}
+
+export interface StaffProfile {
+  id: number;
+  tenant_id: number;
+  emp_code: string;
+  full_name: string;
+  designation: string;
+  department: string;
+  role: StaffRole;
+  phone: string;
+  email: string;
+  qualification: string;
+  subjects: string;
+  assigned_grade: string;
+  joining_date: string;
+  monthly_salary: number;
+  status: StaffHrStatus;
+  left_date: string;
+  leaving_reason: string;
+  relieving_no: string;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StudentAttendance {
+  id: number;
+  tenant_id: number;
+  admission_id: number;
+  attendance_date: string;
+  grade: string;
+  academic_batch: string;
+  status: AttendanceStatus;
+  remarks: string;
+  marked_by: string;
+  created_at: string;
+  student_name?: string;
+  application_no?: string;
+}
+
+export interface StaffAttendance {
+  id: number;
+  tenant_id: number;
+  staff_id: number;
+  attendance_date: string;
+  status: AttendanceStatus;
+  remarks: string;
+  marked_by: string;
+  created_at: string;
+  full_name?: string;
+  emp_code?: string;
+  designation?: string;
+}
+
+export interface Exam {
+  id: number;
+  tenant_id: number;
+  name: string;
+  grade: string;
+  academic_batch: string;
+  subject: string;
+  exam_date: string;
+  max_marks: number;
+  pass_marks: number;
+  created_at: string;
+}
+
+export interface ExamMark {
+  id: number;
+  tenant_id: number;
+  exam_id: number;
+  admission_id: number;
+  marks_obtained: number;
+  remarks: string;
+  updated_at: string;
+  student_name?: string;
+  application_no?: string;
 }
 
 export interface ReportFilter {

@@ -9,10 +9,31 @@ import {
   importPreviousStudents,
   listAcademicBatches,
   listAdmissions,
+  markStudentLeft,
   promoteStudentsBatch,
+  rejoinLeftStudent,
   updateAdmission,
   type ImportStudentRowInput,
 } from '../services/admissions.ts';
+import {
+  createExam,
+  createStaffProfile,
+  deleteExam,
+  deleteStaffProfile,
+  getExamMarksSheet,
+  getStaffAttendanceSheet,
+  getStudentAttendanceSheet,
+  getStudentAttendanceSummary,
+  getStudentReportCard,
+  listExams,
+  listStaffProfiles,
+  markStaffLeft,
+  rejoinStaffProfile,
+  saveExamMarks,
+  saveStaffAttendance,
+  saveStudentAttendance,
+  updateStaffProfile,
+} from '../services/erp.ts';
 import {
   SESSION_COOKIE_NAME,
   authenticateUser,
@@ -69,6 +90,7 @@ import {
 } from '../services/whatsapp.ts';
 import type {
   AdmissionStatus,
+  AttendanceStatus,
   CreateAdmissionInput,
   CreateTenantInput,
   CreateUserInput,
@@ -575,6 +597,50 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, { deleted: true });
   });
 
+  router.add('POST', '/api/admissions/:id/leave', async ({ res, tenant, user, params, body, clientIp }) => {
+    requirePermission(user!, 'admissions:write');
+    const id = parseId(params.id);
+    const result = await markStudentLeft(db, tenant.id, id, {
+      left_date: body.left_date ? String(body.left_date) : undefined,
+      leaving_reason: String(body.leaving_reason ?? ''),
+      conduct_remark: body.conduct_remark ? String(body.conduct_remark) : undefined,
+      tc_number: body.tc_number ? String(body.tc_number) : undefined,
+      force_with_dues: Boolean(body.force_with_dues),
+      sendNotification: Boolean(body.sendNotification),
+    });
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'STUDENT_LEFT_TC',
+      entityType: 'admission',
+      entityId: id,
+      summary: `Marked ${result.admission.student_name} (${result.admission.application_no}) Left & issued TC ${result.tc_number}`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 200, result);
+  });
+
+  router.add('POST', '/api/admissions/:id/rejoin', ({ res, tenant, user, params, body, clientIp }) => {
+    requirePermission(user!, 'admissions:write');
+    const id = parseId(params.id);
+    const updated = rejoinLeftStudent(
+      db,
+      tenant.id,
+      id,
+      body.grade ? String(body.grade) : undefined
+    );
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'STUDENT_REJOINED',
+      entityType: 'admission',
+      entityId: id,
+      summary: `Restored ${updated.student_name} (${updated.application_no}) from Left to Enrolled`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 200, { admission: updated });
+  });
+
   // Fee Structures
   router.add('GET', '/api/fees/structures', ({ res, tenant, user, url }) => {
     requirePermission(user!, 'fees:read');
@@ -822,6 +888,290 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, result);
   });
 
+  // Staff Directory & Left Staff HR
+  router.add('GET', '/api/staff', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'staff:read');
+    const staff = listStaffProfiles(db, tenant.id, {
+      status: url.searchParams.get('status') || undefined,
+      department: url.searchParams.get('department') || undefined,
+      search: url.searchParams.get('search') || undefined,
+    });
+    sendJson(res, 200, { staff });
+  });
+
+  router.add('POST', '/api/staff', ({ res, tenant, user, body, clientIp }) => {
+    requirePermission(user!, 'staff:write');
+    const created = createStaffProfile(db, tenant.id, {
+      emp_code: body.emp_code ? String(body.emp_code) : undefined,
+      full_name: String(body.full_name ?? ''),
+      designation: String(body.designation ?? ''),
+      department: body.department ? String(body.department) : undefined,
+      role: (body.role as StaffRole) || 'teacher',
+      phone: body.phone ? String(body.phone) : undefined,
+      email: body.email ? String(body.email) : undefined,
+      qualification: body.qualification ? String(body.qualification) : undefined,
+      subjects: body.subjects ? String(body.subjects) : undefined,
+      assigned_grade: body.assigned_grade ? String(body.assigned_grade) : undefined,
+      joining_date: body.joining_date ? String(body.joining_date) : undefined,
+      monthly_salary: body.monthly_salary !== undefined ? Number(body.monthly_salary) : 0,
+      notes: body.notes ? String(body.notes) : undefined,
+    });
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'STAFF_PROFILE_CREATED',
+      entityType: 'staff',
+      entityId: created.id,
+      summary: `Added staff ${created.emp_code} — ${created.full_name} (${created.designation})`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 201, { staff: created });
+  });
+
+  router.add('PATCH', '/api/staff/:id', ({ res, tenant, user, params, body, clientIp }) => {
+    requirePermission(user!, 'staff:write');
+    const id = parseId(params.id);
+    const updated = updateStaffProfile(db, tenant.id, id, {
+      full_name: body.full_name !== undefined ? String(body.full_name) : undefined,
+      designation: body.designation !== undefined ? String(body.designation) : undefined,
+      department: body.department !== undefined ? String(body.department) : undefined,
+      role: body.role !== undefined ? (String(body.role) as StaffRole) : undefined,
+      phone: body.phone !== undefined ? String(body.phone) : undefined,
+      email: body.email !== undefined ? String(body.email) : undefined,
+      qualification: body.qualification !== undefined ? String(body.qualification) : undefined,
+      subjects: body.subjects !== undefined ? String(body.subjects) : undefined,
+      assigned_grade: body.assigned_grade !== undefined ? String(body.assigned_grade) : undefined,
+      joining_date: body.joining_date !== undefined ? String(body.joining_date) : undefined,
+      monthly_salary: body.monthly_salary !== undefined ? Number(body.monthly_salary) : undefined,
+      notes: body.notes !== undefined ? String(body.notes) : undefined,
+    });
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'STAFF_PROFILE_UPDATED',
+      entityType: 'staff',
+      entityId: id,
+      summary: `Updated staff ${updated.emp_code} — ${updated.full_name}`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 200, { staff: updated });
+  });
+
+  router.add('POST', '/api/staff/:id/leave', ({ res, tenant, user, params, body, clientIp }) => {
+    requirePermission(user!, 'staff:write');
+    const id = parseId(params.id);
+    const updated = markStaffLeft(db, tenant.id, id, {
+      left_date: body.left_date ? String(body.left_date) : undefined,
+      leaving_reason: String(body.leaving_reason ?? ''),
+      relieving_no: body.relieving_no ? String(body.relieving_no) : undefined,
+      deactivate_login: body.deactivate_login !== false,
+    });
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'STAFF_RELIEVED',
+      entityType: 'staff',
+      entityId: id,
+      summary: `Marked staff ${updated.emp_code} (${updated.full_name}) Left — ${updated.relieving_no}`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 200, { staff: updated });
+  });
+
+  router.add('POST', '/api/staff/:id/rejoin', ({ res, tenant, user, params, clientIp }) => {
+    requirePermission(user!, 'staff:write');
+    const id = parseId(params.id);
+    const updated = rejoinStaffProfile(db, tenant.id, id);
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'STAFF_REJOINED',
+      entityType: 'staff',
+      entityId: id,
+      summary: `Restored staff ${updated.emp_code} (${updated.full_name}) to Active`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 200, { staff: updated });
+  });
+
+  router.add('DELETE', '/api/staff/:id', ({ res, tenant, user, params, clientIp }) => {
+    requirePermission(user!, 'staff:write');
+    const id = parseId(params.id);
+    const deleted = deleteStaffProfile(db, tenant.id, id);
+    if (!deleted) {
+      sendJson(res, 404, { error: 'Staff profile not found' });
+      return;
+    }
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'STAFF_PROFILE_DELETED',
+      entityType: 'staff',
+      entityId: id,
+      summary: `Deleted staff profile #${id}`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 200, { deleted: true });
+  });
+
+  // Student & Staff Attendance
+  router.add('GET', '/api/attendance/students/summary', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'attendance:read');
+    const summary = getStudentAttendanceSummary(db, tenant.id, {
+      from: url.searchParams.get('from') || undefined,
+      to: url.searchParams.get('to') || undefined,
+      grade: url.searchParams.get('grade') || undefined,
+    });
+    sendJson(res, 200, { summary });
+  });
+
+  router.add('GET', '/api/attendance/students', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'attendance:read');
+    const data = getStudentAttendanceSheet(db, tenant.id, {
+      date: url.searchParams.get('date') || new Date().toISOString().slice(0, 10),
+      grade: url.searchParams.get('grade') || 'Grade 1',
+      academic_batch: url.searchParams.get('academic_batch') || undefined,
+    });
+    sendJson(res, 200, data);
+  });
+
+  router.add('POST', '/api/attendance/students', async ({ res, tenant, user, body, clientIp }) => {
+    requirePermission(user!, 'attendance:write');
+    const result = await saveStudentAttendance(db, tenant.id, {
+      date: String(body.date ?? ''),
+      grade: String(body.grade ?? ''),
+      academic_batch: body.academic_batch ? String(body.academic_batch) : undefined,
+      entries: (body.entries as Array<{ admission_id: number; status: AttendanceStatus; remarks?: string }>) ?? [],
+      markedBy: user!.username,
+      sendAbsentAlerts: Boolean(body.sendAbsentAlerts),
+    });
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'STUDENT_ATTENDANCE_SAVED',
+      entityType: 'attendance',
+      entityId: `${result.grade}@${result.date}`,
+      summary: `Marked ${result.grade} attendance (${result.date}): ${result.present_count} present, ${result.absent_count} absent`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 200, result);
+  });
+
+  router.add('GET', '/api/attendance/staff', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'staff:read');
+    const data = getStaffAttendanceSheet(
+      db,
+      tenant.id,
+      url.searchParams.get('date') || undefined
+    );
+    sendJson(res, 200, data);
+  });
+
+  router.add('POST', '/api/attendance/staff', ({ res, tenant, user, body, clientIp }) => {
+    requirePermission(user!, 'staff:write');
+    const result = saveStaffAttendance(db, tenant.id, {
+      date: String(body.date ?? ''),
+      entries: (body.entries as Array<{ staff_id: number; status: AttendanceStatus; remarks?: string }>) ?? [],
+      markedBy: user!.username,
+    });
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'STAFF_ATTENDANCE_SAVED',
+      entityType: 'staff_attendance',
+      entityId: result.date,
+      summary: `Saved attendance for ${result.saved_count} staff member(s) (${result.date})`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 200, result);
+  });
+
+  // Exams & Report Cards
+  router.add('GET', '/api/exams', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'exams:read');
+    const exams = listExams(db, tenant.id, {
+      grade: url.searchParams.get('grade') || undefined,
+      academic_batch: url.searchParams.get('academic_batch') || undefined,
+    });
+    sendJson(res, 200, { exams });
+  });
+
+  router.add('POST', '/api/exams', ({ res, tenant, user, body, clientIp }) => {
+    requirePermission(user!, 'exams:write');
+    const exam = createExam(db, tenant.id, {
+      name: String(body.name ?? ''),
+      grade: String(body.grade ?? ''),
+      academic_batch: body.academic_batch ? String(body.academic_batch) : undefined,
+      subject: String(body.subject ?? ''),
+      exam_date: body.exam_date ? String(body.exam_date) : undefined,
+      max_marks: body.max_marks !== undefined ? Number(body.max_marks) : 100,
+      pass_marks: body.pass_marks !== undefined ? Number(body.pass_marks) : 35,
+    });
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'EXAM_CREATED',
+      entityType: 'exam',
+      entityId: exam.id,
+      summary: `Scheduled exam "${exam.name}" (${exam.grade} · ${exam.subject})`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 201, { exam });
+  });
+
+  router.add('DELETE', '/api/exams/:id', ({ res, tenant, user, params, clientIp }) => {
+    requirePermission(user!, 'exams:write');
+    const id = parseId(params.id);
+    const deleted = deleteExam(db, tenant.id, id);
+    if (!deleted) {
+      sendJson(res, 404, { error: 'Exam not found' });
+      return;
+    }
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'EXAM_DELETED',
+      entityType: 'exam',
+      entityId: id,
+      summary: `Deleted exam #${id}`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 200, { deleted: true });
+  });
+
+  router.add('GET', '/api/exams/:id/marks', ({ res, tenant, user, params }) => {
+    requirePermission(user!, 'exams:read');
+    const examId = parseId(params.id);
+    sendJson(res, 200, getExamMarksSheet(db, tenant.id, examId));
+  });
+
+  router.add('POST', '/api/exams/:id/marks', ({ res, tenant, user, params, body, clientIp }) => {
+    requirePermission(user!, 'exams:write');
+    const examId = parseId(params.id);
+    const sheet = saveExamMarks(
+      db,
+      tenant.id,
+      examId,
+      (body.entries as Array<{ admission_id: number; marks_obtained: number; remarks?: string }>) ?? []
+    );
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'EXAM_MARKS_SAVED',
+      entityType: 'exam',
+      entityId: examId,
+      summary: `Saved marks for ${sheet.exam.name} (${sheet.exam.grade} · ${sheet.exam.subject})`,
+      ipAddress: clientIp,
+    });
+    sendJson(res, 200, sheet);
+  });
+
+  router.add('GET', '/api/students/:id/report-card', ({ res, tenant, user, params }) => {
+    requirePermission(user!, 'exams:read');
+    const studentId = parseId(params.id);
+    sendJson(res, 200, getStudentReportCard(db, tenant.id, studentId));
+  });
+
   // Reports
   router.add('GET', '/api/reports/summary', ({ res, tenant, user, url }) => {
     requirePermission(user!, 'reports:read');
@@ -866,6 +1216,8 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     const type = params.type;
     if (type === 'fees' || type === 'invoices' || type === 'payments' || type === 'defaulters') {
       requirePermission(user!, 'reports:financial');
+    } else if (type === 'staff' || type === 'left_staff') {
+      requirePermission(user!, 'staff:read');
     } else {
       requirePermission(user!, 'reports:read');
     }

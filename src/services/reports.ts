@@ -48,6 +48,7 @@ export function getExecutiveSummary(
     approved: 0,
     enrolled: 0,
     graduated: 0,
+    left: 0,
     rejected: 0,
   };
   for (const r of admRows) {
@@ -613,6 +614,118 @@ export function exportReportCsv(
       r.message_body,
     ]);
     return { filename: 'email-communication-report.csv', csv: toCsv(headers, rows) };
+  }
+
+  if (reportType === 'left_students') {
+    const rows = db
+      .prepare("SELECT * FROM admissions WHERE tenant_id = ? AND status = 'left' ORDER BY left_date DESC, id DESC")
+      .all(tenantId) as Array<Record<string, unknown>>;
+    const headers = [
+      'Application No',
+      'TC Number',
+      'Student Name',
+      'Last Grade',
+      'Batch',
+      'Left Date',
+      'Leaving Reason',
+      'Conduct',
+      'Parent Name',
+      'Parent Phone',
+    ];
+    return {
+      filename: 'left-students-tc-register.csv',
+      csv: toCsv(
+        headers,
+        rows.map((r) => [
+          r.application_no,
+          r.tc_number,
+          r.student_name,
+          r.grade,
+          r.academic_batch,
+          r.left_date,
+          r.leaving_reason,
+          r.conduct_remark,
+          r.parent_name,
+          r.parent_phone,
+        ])
+      ),
+    };
+  }
+
+  if (reportType === 'staff' || reportType === 'left_staff') {
+    const statusFilter = reportType === 'left_staff' ? 'left' : 'active';
+    const rows = db
+      .prepare('SELECT * FROM staff_profiles WHERE tenant_id = ? AND status = ? ORDER BY id ASC')
+      .all(tenantId, statusFilter) as Array<Record<string, unknown>>;
+    const headers = [
+      'Emp Code',
+      'Full Name',
+      'Designation',
+      'Department',
+      'Role',
+      'Phone',
+      'Email',
+      'Qualification',
+      'Assigned Grade',
+      'Joining Date',
+      'Monthly Salary',
+      'Status',
+      'Left Date',
+      'Leaving Reason',
+      'Relieving No',
+    ];
+    return {
+      filename: reportType === 'left_staff' ? 'left-staff-register.csv' : 'active-staff-directory.csv',
+      csv: toCsv(
+        headers,
+        rows.map((r) => [
+          r.emp_code,
+          r.full_name,
+          r.designation,
+          r.department,
+          r.role,
+          r.phone,
+          r.email,
+          r.qualification,
+          r.assigned_grade,
+          r.joining_date,
+          r.monthly_salary,
+          r.status,
+          r.left_date,
+          r.leaving_reason,
+          r.relieving_no,
+        ])
+      ),
+    };
+  }
+
+  if (reportType === 'attendance') {
+    const rows = db
+      .prepare(
+        `SELECT sa.attendance_date, a.application_no, a.student_name, sa.grade, sa.academic_batch, sa.status, sa.remarks, sa.marked_by
+         FROM student_attendance sa
+         JOIN admissions a ON a.id = sa.admission_id AND a.tenant_id = sa.tenant_id
+         WHERE sa.tenant_id = ?
+         ORDER BY sa.attendance_date DESC, sa.grade ASC, a.student_name ASC`
+      )
+      .all(tenantId) as Array<Record<string, unknown>>;
+    const headers = ['Date', 'Admission No', 'Student Name', 'Grade', 'Batch', 'Status', 'Remarks', 'Marked By'];
+    return {
+      filename: 'student-attendance-register.csv',
+      csv: toCsv(
+        headers,
+        rows.map((r) => [
+          r.attendance_date,
+          r.application_no,
+          r.student_name,
+          r.grade,
+          r.academic_batch,
+          r.status,
+          r.remarks,
+          r.marked_by,
+        ])
+      ),
+    };
   }
 
   throw new Error(`Unsupported CSV report type: ${reportType}`);

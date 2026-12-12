@@ -840,6 +840,50 @@ body {
   color: #115e59;
 }
 
+.badge-left {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.att-pill-group {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.att-pill {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #fff;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.att-pill.active-present {
+  background: #dcfce7;
+  color: #166534;
+  border-color: #86efac;
+}
+
+.att-pill.active-absent {
+  background: #fee2e2;
+  color: #991b1b;
+  border-color: #fca5a5;
+}
+
+.att-pill.active-late {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #fcd34d;
+}
+
+.att-pill.active-leave {
+  background: #e0f2fe;
+  color: #075985;
+  border-color: #7dd3fc;
+}
+
 .promo-preview-list {
   max-height: 210px;
   overflow-y: auto;

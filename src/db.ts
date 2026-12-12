@@ -168,6 +168,10 @@ function initSchema(db: DatabaseSync): void {
       previous_school TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'applied',
       notes TEXT NOT NULL DEFAULT '',
+      tc_number TEXT NOT NULL DEFAULT '',
+      left_date TEXT NOT NULL DEFAULT '',
+      leaving_reason TEXT NOT NULL DEFAULT '',
+      conduct_remark TEXT NOT NULL DEFAULT 'Good',
       applied_at TEXT NOT NULL,
       enrolled_at TEXT,
       updated_at TEXT NOT NULL,
@@ -291,6 +295,81 @@ function initSchema(db: DatabaseSync): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS staff_profiles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      emp_code TEXT NOT NULL,
+      full_name TEXT NOT NULL,
+      designation TEXT NOT NULL,
+      department TEXT NOT NULL DEFAULT 'Teaching',
+      role TEXT NOT NULL DEFAULT 'teacher',
+      phone TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL DEFAULT '',
+      qualification TEXT NOT NULL DEFAULT '',
+      subjects TEXT NOT NULL DEFAULT '',
+      assigned_grade TEXT NOT NULL DEFAULT '',
+      joining_date TEXT NOT NULL DEFAULT '',
+      monthly_salary REAL NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active',
+      left_date TEXT NOT NULL DEFAULT '',
+      leaving_reason TEXT NOT NULL DEFAULT '',
+      relieving_no TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(tenant_id, emp_code)
+    );
+
+    CREATE TABLE IF NOT EXISTS student_attendance (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      admission_id INTEGER NOT NULL REFERENCES admissions(id) ON DELETE CASCADE,
+      attendance_date TEXT NOT NULL,
+      grade TEXT NOT NULL,
+      academic_batch TEXT NOT NULL DEFAULT '2026-2027',
+      status TEXT NOT NULL DEFAULT 'present',
+      remarks TEXT NOT NULL DEFAULT '',
+      marked_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      UNIQUE(tenant_id, admission_id, attendance_date)
+    );
+
+    CREATE TABLE IF NOT EXISTS staff_attendance (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      staff_id INTEGER NOT NULL REFERENCES staff_profiles(id) ON DELETE CASCADE,
+      attendance_date TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'present',
+      remarks TEXT NOT NULL DEFAULT '',
+      marked_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      UNIQUE(tenant_id, staff_id, attendance_date)
+    );
+
+    CREATE TABLE IF NOT EXISTS exams (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      grade TEXT NOT NULL,
+      academic_batch TEXT NOT NULL DEFAULT '2026-2027',
+      subject TEXT NOT NULL,
+      exam_date TEXT NOT NULL,
+      max_marks REAL NOT NULL DEFAULT 100,
+      pass_marks REAL NOT NULL DEFAULT 35,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS exam_marks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      exam_id INTEGER NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+      admission_id INTEGER NOT NULL REFERENCES admissions(id) ON DELETE CASCADE,
+      marks_obtained REAL NOT NULL DEFAULT 0,
+      remarks TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL,
+      UNIQUE(tenant_id, exam_id, admission_id)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_admissions_tenant_status ON admissions(tenant_id, status);
     CREATE INDEX IF NOT EXISTS idx_admissions_tenant_grade ON admissions(tenant_id, grade);
     CREATE INDEX IF NOT EXISTS idx_invoices_tenant_admission ON fee_invoices(tenant_id, admission_id);
@@ -301,6 +380,10 @@ function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_users_tenant_role ON users(tenant_id, role);
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_audit_tenant_created ON audit_logs(tenant_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_staff_tenant_status ON staff_profiles(tenant_id, status);
+    CREATE INDEX IF NOT EXISTS idx_stu_att_tenant_date ON student_attendance(tenant_id, attendance_date, grade);
+    CREATE INDEX IF NOT EXISTS idx_staff_att_tenant_date ON staff_attendance(tenant_id, attendance_date);
+    CREATE INDEX IF NOT EXISTS idx_exams_tenant_grade ON exams(tenant_id, grade);
   `);
 
   if (tableExists(db, 'admissions') && !hasColumn(db, 'admissions', 'academic_batch')) {
@@ -312,6 +395,18 @@ function initSchema(db: DatabaseSync): void {
         '2026-2027'
       );
     `);
+  }
+  if (tableExists(db, 'admissions')) {
+    for (const [col, def] of [
+      ['tc_number', "TEXT NOT NULL DEFAULT ''"],
+      ['left_date', "TEXT NOT NULL DEFAULT ''"],
+      ['leaving_reason', "TEXT NOT NULL DEFAULT ''"],
+      ['conduct_remark', "TEXT NOT NULL DEFAULT 'Good'"],
+    ]) {
+      if (!hasColumn(db, 'admissions', col)) {
+        db.exec(`ALTER TABLE admissions ADD COLUMN ${col} ${def};`);
+      }
+    }
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_admissions_tenant_batch ON admissions(tenant_id, academic_batch);');
 }
@@ -593,6 +688,95 @@ function seedDefaults(db: DatabaseSync): void {
   }
 
   seedDefaultUsers(db, greenfield, butterfly ?? null);
+  seedDefaultErpModules(db, greenfield, butterfly ?? null);
+}
+
+function seedDefaultErpModules(
+  db: DatabaseSync,
+  greenfield: Tenant,
+  butterfly: Tenant | null
+): void {
+  const existingStaff = db
+    .prepare('SELECT COUNT(*) AS cnt FROM staff_profiles WHERE tenant_id = ?')
+    .get(greenfield.id) as { cnt: number };
+
+  const now = new Date().toISOString();
+  if (existingStaff.cnt === 0) {
+    const insStaff = db.prepare(`
+      INSERT OR IGNORE INTO staff_profiles (
+        tenant_id, emp_code, full_name, designation, department, role, phone, email,
+        qualification, subjects, assigned_grade, joining_date, monthly_salary, status,
+        left_date, leaving_reason, relieving_no, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    insStaff.run(
+      greenfield.id, 'EMP-2026-0001', 'Mrs. Kavitha Rao', 'Principal', 'Administration', 'principal',
+      '9845000101', 'principal@greenfieldschool.edu', 'M.Sc., M.Ed.', 'Leadership & Academics', '',
+      '2021-06-01', 85000, 'active', '', '', '', 'Head of Institution', now, now
+    );
+    insStaff.run(
+      greenfield.id, 'EMP-2026-0002', 'Ms. Priya Menon', 'Senior Mathematics Teacher', 'Teaching', 'teacher',
+      '9845000102', 'teacher@greenfieldschool.edu', 'M.Sc. Math, B.Ed.', 'Mathematics, Science', 'Grade 5',
+      '2022-06-15', 42000, 'active', '', '', '', 'Class teacher for Grade 5', now, now
+    );
+    insStaff.run(
+      greenfield.id, 'EMP-2026-0003', 'Mr. Arun Kumar', 'Accounts & Office Executive', 'Accounts & Office', 'staff',
+      '9845000103', 'staff@greenfieldschool.edu', 'B.Com.', '', '',
+      '2023-04-01', 32000, 'active', '', '', '', 'Fees, receipts & parent desk', now, now
+    );
+    insStaff.run(
+      greenfield.id, 'EMP-2025-0004', 'Mr. Rajesh Kulkarni', 'Physics Lecturer', 'Teaching', 'teacher',
+      '9845000104', 'rajesh.k@example.com', 'M.Sc. Physics, B.Ed.', 'Physics', 'Grade 10',
+      '2020-07-01', 48000, 'left', '2026-03-31', 'Relocated to hometown', 'REL-2026-0001',
+      'Relieved cleanly with experience certificate', now, now
+    );
+  }
+
+  const existingExams = db
+    .prepare('SELECT COUNT(*) AS cnt FROM exams WHERE tenant_id = ?')
+    .get(greenfield.id) as { cnt: number };
+  if (existingExams.cnt === 0) {
+    const exInfo = db
+      .prepare(
+        `INSERT INTO exams (tenant_id, name, grade, academic_batch, subject, exam_date, max_marks, pass_marks, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(greenfield.id, 'Mid-Term Assessment', 'Grade 1', '2026-2027', 'Mathematics', '2026-10-15', 100, 35, now);
+    const examId = Number(exInfo.lastInsertRowid);
+    const enrolledG1 = db
+      .prepare("SELECT id FROM admissions WHERE tenant_id = ? AND grade = 'Grade 1' AND status = 'enrolled' LIMIT 5")
+      .all(greenfield.id) as Array<{ id: number }>;
+    for (let i = 0; i < enrolledG1.length; i++) {
+      db.prepare(
+        'INSERT OR IGNORE INTO exam_marks (tenant_id, exam_id, admission_id, marks_obtained, remarks, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(greenfield.id, examId, enrolledG1[i].id, 84 - i * 6, 'Very good analytical skills', now);
+    }
+  }
+
+  if (butterfly) {
+    const bkStaffCnt = db
+      .prepare('SELECT COUNT(*) AS cnt FROM staff_profiles WHERE tenant_id = ?')
+      .get(butterfly.id) as { cnt: number };
+    if (bkStaffCnt.cnt === 0) {
+      const insBk = db.prepare(`
+        INSERT OR IGNORE INTO staff_profiles (
+          tenant_id, emp_code, full_name, designation, department, role, phone, email,
+          qualification, subjects, assigned_grade, joining_date, monthly_salary, status,
+          left_date, leaving_reason, relieving_no, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      insBk.run(
+        butterfly.id, 'EMP-2026-0001', 'Mrs. Sneha Iyer', 'Pre-School Principal', 'Administration', 'principal',
+        '9840011224', 'principal@butterflykids.edu.in', 'Montessori Dip., M.A.', 'Early Childhood Care', '',
+        '2022-05-01', 62000, 'active', '', '', '', 'Campus Head', now, now
+      );
+      insBk.run(
+        butterfly.id, 'EMP-2026-0002', 'Ms. Divya S', 'Montessori Lead Teacher', 'Teaching', 'teacher',
+        '9840011225', 'teacher@butterflykids.edu.in', 'NTT, B.Ed.', 'Phonics, Art & Play', 'Nursery',
+        '2024-06-01', 30000, 'active', '', '', '', 'Nursery coordinator', now, now
+      );
+    }
+  }
 }
 
 function seedDefaultUsers(

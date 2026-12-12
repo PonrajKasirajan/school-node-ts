@@ -714,6 +714,7 @@ export function importPreviousStudents(
     'approved',
     'enrolled',
     'graduated',
+    'left',
     'rejected',
   ]);
   const now = new Date().toISOString();
@@ -836,4 +837,120 @@ export function importPreviousStudents(
     skipped,
     errors,
   };
+}
+
+function nextTcNumber(db: DatabaseSync, tenantId: number): string {
+  const year = new Date().getFullYear();
+  const row = db
+    .prepare("SELECT COUNT(*) + 1 AS next_id FROM admissions WHERE tenant_id = ? AND tc_number != ''")
+    .get(tenantId) as { next_id: number };
+  let seq = row.next_id;
+  while (true) {
+    const candidate = `TC-${year}-${String(seq).padStart(4, '0')}`;
+    const exists = db
+      .prepare('SELECT 1 FROM admissions WHERE tenant_id = ? AND tc_number = ?')
+      .get(tenantId, candidate);
+    if (!exists) return candidate;
+    seq++;
+  }
+}
+
+export async function markStudentLeft(
+  db: DatabaseSync,
+  tenantId: number,
+  admissionId: number,
+  input: {
+    left_date?: string;
+    leaving_reason: string;
+    conduct_remark?: string;
+    tc_number?: string;
+    force_with_dues?: boolean;
+    sendNotification?: boolean;
+  }
+) {
+  const existing = getAdmissionById(db, tenantId, admissionId);
+  if (!existing) throw new Error('Admission record not found');
+
+  const reason = (input.leaving_reason ?? '').trim();
+  if (!reason) {
+    throw new Error('Leaving / Transfer reason is required');
+  }
+
+  const pendingRow = db
+    .prepare(
+      `SELECT COALESCE(SUM(MAX(0, total_amount - discount_amount - paid_amount)), 0) AS due
+       FROM fee_invoices
+       WHERE tenant_id = ? AND admission_id = ?`
+    )
+    .get(tenantId, admissionId) as { due: number };
+  const pendingDue = Number(pendingRow.due || 0);
+
+  if (pendingDue > 0 && !input.force_with_dues) {
+    throw new Error(
+      `Cannot issue TC: student has pending fee dues of ${pendingDue}. Clear dues or check override option.`
+    );
+  }
+
+  const leftDate = (input.left_date ?? '').trim() || new Date().toISOString().slice(0, 10);
+  const conductRemark = (input.conduct_remark ?? '').trim() || 'Good';
+  const tcNumber =
+    input.tc_number?.trim().toUpperCase() || existing.tc_number || nextTcNumber(db, tenantId);
+  const now = new Date().toISOString();
+  const tag = `[Left ${leftDate} | ${tcNumber} | Reason: ${reason}]`;
+  const nextNotes = existing.notes ? `${existing.notes}\n${tag}` : tag;
+
+  db.prepare(
+    `UPDATE admissions
+     SET status = 'left', tc_number = ?, left_date = ?, leaving_reason = ?, conduct_remark = ?,
+         notes = ?, updated_at = ?
+     WHERE id = ? AND tenant_id = ?`
+  ).run(tcNumber, leftDate, reason, conductRemark, nextNotes, now, admissionId, tenantId);
+
+  const updated = getAdmissionById(db, tenantId, admissionId)!;
+  const settings = getSettings(db, tenantId);
+
+  if (input.sendNotification && updated.whatsapp_number) {
+    const sig = formatSchoolSignature(settings);
+    await sendWhatsAppMessage(db, tenantId, {
+      admission_id: updated.id,
+      recipient_name: updated.parent_name,
+      recipient_phone: updated.whatsapp_number,
+      category: 'admission',
+      template_name: 'tc_issued',
+      message_body: `Dear ${updated.parent_name}, Transfer Certificate (${tcNumber}) has been issued for ${updated.student_name} (${updated.application_no}, ${updated.grade}) effective ${leftDate}.\n\n${sig}`,
+    });
+  }
+
+  return {
+    admission: updated,
+    tc_number: tcNumber,
+    pending_due: pendingDue,
+  };
+}
+
+export function rejoinLeftStudent(
+  db: DatabaseSync,
+  tenantId: number,
+  admissionId: number,
+  targetGrade?: string
+): Admission {
+  const existing = getAdmissionById(db, tenantId, admissionId);
+  if (!existing) throw new Error('Admission record not found');
+
+  const nextGrade = targetGrade?.trim() || existing.grade;
+  if (!(SCHOOL_GRADES as readonly string[]).includes(nextGrade)) {
+    throw new Error(`Invalid class/grade "${nextGrade}"`);
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  const nextNotes = existing.notes
+    ? `${existing.notes}\n[Rejoined / Restored to Enrolled on ${today}]`
+    : `[Rejoined / Restored to Enrolled on ${today}]`;
+
+  db.prepare(
+    `UPDATE admissions
+     SET status = 'enrolled', grade = ?, left_date = '', notes = ?, updated_at = ?
+     WHERE id = ? AND tenant_id = ?`
+  ).run(nextGrade, nextNotes, new Date().toISOString(), admissionId, tenantId);
+
+  return getAdmissionById(db, tenantId, admissionId)!;
 }

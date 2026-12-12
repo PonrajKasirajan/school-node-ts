@@ -29,12 +29,18 @@ const state = {
   },
   admissions: [],
   batches: [],
+  hrStaff: [],
+  exams: [],
+  activeExamId: null,
   invoices: [],
   payments: [],
   structures: [],
   staffUsers: [],
   whatsappMessages: [],
   activeView: 'dashboard',
+  activeAdmTab: 'active',
+  activeAttTab: 'daily',
+  activeStaffTab: 'directory',
   activeFeeTab: 'invoices',
   activeReportTab: 'summary',
   lookupApplicationNo: '',
@@ -250,16 +256,27 @@ function applyRoleUI() {
     });
   };
 
+  toggleEl('.nav-item[data-view="attendance"]', hasPerm('attendance:read'));
+  toggleEl('.nav-item[data-view="exams"]', hasPerm('exams:read'));
   toggleEl('.nav-item[data-view="fees"]', hasPerm('fees:read'));
-  toggleEl('.nav-item[data-view="staff"]', hasPerm('users:manage'));
+  toggleEl('.nav-item[data-view="staff"]', hasPerm('staff:read') || hasPerm('users:manage'));
   toggleEl('.nav-item[data-view="settings"]', hasPerm('settings:manage'));
 
   toggleEl('#quick-admission-btn, #adm-new-btn, #adm-import-btn, #adm-promote-btn', hasPerm('admissions:write'));
+  toggleEl('#att-save-btn, #att-mark-all-btn', hasPerm('attendance:write'));
+  toggleEl('#new-exam-btn, #save-marks-btn', hasPerm('exams:write'));
+  toggleEl('[data-staff-tab="accounts"]', hasPerm('users:manage'));
+  toggleEl('[data-staff-tab="directory"], [data-staff-tab="left"], [data-staff-tab="attendance"]', hasPerm('staff:read'));
+  toggleEl('#new-hr-staff-btn, #staff-att-save-btn', hasPerm('staff:write'));
   toggleEl('[data-fee-tab="structures"]', hasPerm('fees:structure'));
   toggleEl('#new-invoice-btn', hasPerm('fees:collect'));
   toggleEl('#remind-all-btn, #remind-all-email-btn', hasPerm('comm:send') && hasPerm('fees:read'));
   toggleEl('[data-rep-tab="fees"], [data-rep-tab="defaulters"]', hasPerm('reports:financial'));
   toggleEl('[data-rep-tab="audit"]', hasPerm('audit:read'));
+
+  if (!hasPerm('staff:read') && hasPerm('users:manage')) {
+    state.activeStaffTab = 'accounts';
+  }
 
   if (!hasPerm('reports:financial') && (state.activeReportTab === 'fees' || state.activeReportTab === 'defaulters')) {
     state.activeReportTab = 'summary';
@@ -290,8 +307,10 @@ async function handleAuthSuccess(authData) {
   await loadSettings();
 
   const allowedViews = ['dashboard', 'admissions', 'whatsapp', 'email', 'reports'];
+  if (hasPerm('attendance:read')) allowedViews.push('attendance');
+  if (hasPerm('exams:read')) allowedViews.push('exams');
   if (hasPerm('fees:read')) allowedViews.push('fees');
-  if (hasPerm('users:manage')) allowedViews.push('staff');
+  if (hasPerm('staff:read') || hasPerm('users:manage')) allowedViews.push('staff');
   if (hasPerm('settings:manage')) allowedViews.push('settings');
 
   const targetView = allowedViews.includes(state.activeView) ? state.activeView : 'dashboard';
@@ -407,6 +426,9 @@ function populateGradeSelects() {
     'wa-bc-grade',
     'email-bc-grade',
     'fs-grade',
+    'att-grade',
+    'att-sum-grade',
+    'exam-filter-grade',
   ];
   for (const id of ids) {
     const el = document.getElementById(id);
@@ -414,7 +436,7 @@ function populateGradeSelects() {
     const current = el.value;
     if (id === 'fs-grade') {
       el.innerHTML = '<option value="">Select Class / Grade</option>';
-    } else if (id === 'wa-bc-grade' || id === 'email-bc-grade') {
+    } else if (id === 'wa-bc-grade' || id === 'email-bc-grade' || id === 'att-grade') {
       el.innerHTML = '';
     } else {
       el.innerHTML = '<option value="">All Grades</option>';
@@ -427,14 +449,16 @@ function populateGradeSelects() {
 }
 
 const VIEW_META = {
-  dashboard: ['Dashboard', 'Overview of admissions, fee collections, WhatsApp, and email communication'],
-  admissions: ['Admissions', 'Manage student applications, enrollment status, and parent contacts'],
+  dashboard: ['Dashboard', 'Overview of admissions, attendance, fees, staff, and communication'],
+  admissions: ['Students & TC', 'Manage active admissions, academic batches, promotions, and left students / TC register'],
+  attendance: ['Student Attendance', 'Daily class roll call, absentee WhatsApp/Email alerts, and attendance reports'],
+  exams: ['Exams & Results', 'Schedule exams, enter marks, and print student progress report cards'],
   fees: ['Fees & Payments', 'Manage grade fee structures, invoices, receipts, and reminders'],
   whatsapp: ['WhatsApp Hub', 'Send individual messages, broadcasts, and view WhatsApp logs'],
   email: ['Email Hub', 'Send individual emails, broadcasts, and view email communication logs'],
-  reports: ['All Reports', 'Admissions, fee collections, pending dues, WhatsApp, and email reports with CSV export'],
-  staff: ['Staff & Roles', 'Manage Admin, Chairman, Principal, Teacher, and Staff logins for your school'],
-  settings: ['Settings', 'Configure school details, WhatsApp delivery, and SMTP email settings'],
+  staff: ['Staff & HR', 'Active staff directory, Left staff relieving register, staff attendance, and login roles'],
+  reports: ['All Reports', 'Admissions, attendance, fees, defaulters, WhatsApp, email, and security audit reports'],
+  settings: ['Settings', 'Configure school details, WhatsApp delivery, SMTP email, and backups'],
 };
 
 async function switchView(view) {
@@ -452,6 +476,8 @@ async function switchView(view) {
 
   if (view === 'dashboard') await loadDashboard();
   else if (view === 'admissions') await loadAdmissions();
+  else if (view === 'attendance') await loadAttendanceView();
+  else if (view === 'exams') await loadExamsView();
   else if (view === 'fees') await loadFeesView();
   else if (view === 'whatsapp') await loadWhatsAppView();
   else if (view === 'email') await loadEmailView();
@@ -734,6 +760,7 @@ async function loadDashboard() {
     ['approved', 'Approved', '#7c3aed'],
     ['enrolled', 'Enrolled', '#16a34a'],
     ['graduated', 'Graduated', '#0f766e'],
+    ['left', 'Left / TC Issued', '#64748b'],
     ['rejected', 'Rejected', '#dc2626'],
   ];
   const totalAdm = Math.max(1, summary.admissions.total);
@@ -804,14 +831,18 @@ async function loadDashboard() {
       .join('') || '<tr><td colspan="4" class="muted">No messages yet</td></tr>';
 }
 
-/* ================= ADMISSIONS ================= */
+/* ================= ADMISSIONS & LEFT STUDENTS ================= */
 async function loadAdmissions() {
   const q = new URLSearchParams();
   const search = document.getElementById('adm-search').value.trim();
   const batchEl = document.getElementById('adm-filter-batch');
   const batch = batchEl ? batchEl.value : '';
   const grade = document.getElementById('adm-filter-grade').value;
-  const status = document.getElementById('adm-filter-status').value;
+  const statusEl = document.getElementById('adm-filter-status');
+  const status = state.activeAdmTab === 'left' ? 'left' : statusEl.value;
+  if (statusEl) {
+    statusEl.disabled = state.activeAdmTab === 'left';
+  }
   if (search) q.set('search', search);
   if (batch) q.set('academic_batch', batch);
   if (grade) q.set('grade', grade);
@@ -834,6 +865,7 @@ async function loadAdmissions() {
     }
   }
 
+  const canWrite = hasPerm('admissions:write');
   const tbody = document.querySelector('#admissions-table tbody');
   tbody.innerHTML =
     admissions
@@ -847,17 +879,26 @@ async function loadAdmissions() {
         <td>${esc(a.parent_name)}<div class="muted">${esc(a.parent_phone)}</div></td>
         <td>${esc(a.whatsapp_number)}</td>
         <td><span class="badge badge-${esc(a.status)}">${esc(a.status.replace('_', ' '))}</span></td>
-        <td>${fmtDate(a.applied_at)}</td>
+        <td>${
+          a.status === 'left'
+            ? `<div><code>${esc(a.tc_number || 'TC')}</code></div><div class="muted">${esc(a.left_date || '')}</div>`
+            : fmtDate(a.applied_at)
+        }</td>
         <td>
           <div class="btn-group">
             <button class="btn btn-sm btn-secondary" onclick="openAdmissionDetail(${a.id})">View / Edit</button>
-            <button class="btn btn-sm btn-whatsapp" onclick="openQuickWhatsAppForStudent(${a.id})" title="Send WhatsApp">💬</button>
-            <button class="btn btn-sm btn-secondary" onclick="openQuickEmailForStudent(${a.id})" title="Send Email">📧</button>
+            ${
+              a.status === 'left'
+                ? `<button class="btn btn-sm btn-secondary" onclick="openTransferCertificateModal(${a.id})" title="Print TC">📜 TC</button>` +
+                  (canWrite ? `<button class="btn btn-sm btn-primary" onclick="rejoinStudent(${a.id})" title="Restore">↩ Rejoin</button>` : '')
+                : `<button class="btn btn-sm btn-whatsapp" onclick="openQuickWhatsAppForStudent(${a.id})" title="Send WhatsApp">💬</button>` +
+                  `<button class="btn btn-sm btn-secondary" onclick="openQuickEmailForStudent(${a.id})" title="Send Email">📧</button>`
+            }
           </div>
         </td>
       </tr>`
       )
-      .join('') || '<tr><td colspan="9" class="muted">No admissions found</td></tr>';
+      .join('') || `<tr><td colspan="9" class="muted">${state.activeAdmTab === 'left' ? 'No left students / TC records found' : 'No admissions found'}</td></tr>`;
 }
 
 function openNewAdmissionModal() {
@@ -1003,7 +1044,7 @@ function openNewAdmissionModal() {
 window.openAdmissionDetail = async function (id) {
   const data = await api(`/api/admissions/${id}`);
   const a = data.admission;
-  const statuses = ['applied', 'under_review', 'approved', 'enrolled', 'graduated', 'rejected'];
+  const statuses = ['applied', 'under_review', 'approved', 'enrolled', 'graduated', 'left', 'rejected'];
   const statusOptions = statuses
     .map(
       (s) =>
@@ -1023,6 +1064,8 @@ window.openAdmissionDetail = async function (id) {
           )
           .join('')
       : '<div class="muted">No invoices generated yet.</div>';
+
+  const pendingDue = data.invoices.reduce((sum, i) => sum + Number(i.balance_amount || 0), 0);
 
   openModal(
     `${a.student_name} (${a.application_no})`,
@@ -1067,7 +1110,14 @@ window.openAdmissionDetail = async function (id) {
         <input type="checkbox" name="autoGenerateFees" checked />
         Auto-generate grade fee invoices when Approved/Enrolled
       </label>
-      <div class="form-actions">
+      <div class="form-actions" style="flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary" onclick="openReportCardModal(${a.id})">📄 Report Card</button>
+        ${
+          a.status === 'left'
+            ? `<button type="button" class="btn btn-secondary" onclick="openTransferCertificateModal(${a.id})">📜 Print TC</button>` +
+              `<button type="button" class="btn btn-primary" onclick="rejoinStudent(${a.id})">↩ Rejoin School</button>`
+            : `<button type="button" class="btn btn-danger" onclick="openMarkStudentLeftModal(${a.id}, ${pendingDue})">📜 Issue TC / Mark Left</button>`
+        }
         <button type="button" class="btn btn-secondary" onclick="generateFeesForStudent(${a.id})">Generate Grade Fees</button>
         <button type="button" class="btn btn-secondary" onclick="openAddSpecialFeeModal(${a.id})">+ Add Special Fee</button>
         <button type="submit" class="btn btn-primary">Update Admission</button>
@@ -1075,7 +1125,7 @@ window.openAdmissionDetail = async function (id) {
     </form>
     <hr class="divider" />
     <div>
-      <strong>Student Fee Ledger (${data.invoices.length} invoices)</strong>
+      <strong>Student Fee Ledger (${data.invoices.length} invoices · Pending: ${fmtMoney(pendingDue)})</strong>
       <div style="margin-top:8px;">${invHtml}</div>
     </div>`
   );
@@ -1380,6 +1430,453 @@ async function openImportStudentsModal() {
     }
   });
 }
+
+window.openMarkStudentLeftModal = function (admissionId, pendingDue = 0) {
+  const today = new Date().toISOString().slice(0, 10);
+  openModal(
+    'Issue Transfer Certificate & Mark Student Left',
+    `<form id="mark-student-left-form" class="stack-form">
+      ${
+        pendingDue > 0
+          ? `<div style="background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:10px; border-radius:8px; font-size:13px;">
+              <strong>Pending Fee Warning:</strong> This student currently has <strong>${fmtMoney(pendingDue)}</strong> in unpaid fees (No-Dues check).
+             </div>`
+          : `<div style="background:#f0fdf4; border:1px solid #bbf7d0; color:#166534; padding:10px; border-radius:8px; font-size:13px;">
+              No-Dues Check Passed: Zero pending fee balance.
+             </div>`
+      }
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Date of Leaving *</label>
+          <input type="date" name="left_date" class="input" value="${today}" required />
+        </div>
+        <div class="form-row">
+          <label>Conduct &amp; Character</label>
+          <select name="conduct_remark" class="input">
+            <option value="Excellent">Excellent</option>
+            <option value="Very Good">Very Good</option>
+            <option value="Good" selected>Good</option>
+            <option value="Satisfactory">Satisfactory</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <label>Reason for Leaving *</label>
+        <input type="text" name="leaving_reason" class="input" placeholder="e.g. Parent job transfer / Completed studies" required />
+      </div>
+      ${
+        pendingDue > 0
+          ? `<label class="checkbox-row">
+              <input type="checkbox" name="force_with_dues" />
+              Admin Override: Issue TC despite pending dues (${fmtMoney(pendingDue)})
+             </label>`
+          : ''
+      }
+      <label class="checkbox-row">
+        <input type="checkbox" name="sendNotification" checked />
+        Notify parent via WhatsApp about Transfer Certificate
+      </label>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-danger">Confirm &amp; Issue TC</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById('mark-student-left-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const res = await api(`/api/admissions/${admissionId}/leave`, {
+        method: 'POST',
+        body: JSON.stringify({
+          left_date: fd.get('left_date'),
+          leaving_reason: fd.get('leaving_reason'),
+          conduct_remark: fd.get('conduct_remark'),
+          force_with_dues: fd.get('force_with_dues') === 'on',
+          sendNotification: fd.get('sendNotification') === 'on',
+        }),
+      });
+      closeModal();
+      toast(`Marked Left & issued TC ${res.tc_number}`, 'success');
+      await loadAdmissions();
+      await openTransferCertificateModal(admissionId);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+};
+
+window.openTransferCertificateModal = async function (admissionId) {
+  const data = await api(`/api/admissions/${admissionId}`);
+  const a = data.admission;
+  const s = state.settings;
+  openModal(
+    `Transfer Certificate — ${a.tc_number || a.application_no}`,
+    `<div style="border:2px solid #0f172a; padding:20px; border-radius:10px; background:#fff;">
+      <div style="display:flex; align-items:center; gap:14px; border-bottom:2px solid #e2e8f0; padding-bottom:12px; margin-bottom:16px;">
+        ${s.logo_url ? `<img src="${esc(s.logo_url)}" style="width:54px;height:54px;object-fit:cover;border-radius:10px;" alt="Logo"/>` : ''}
+        <div>
+          <h2 style="margin:0; font-size:20px;">${esc(s.school_name)}</h2>
+          ${s.school_address ? `<div class="muted">${esc(s.school_address)}</div>` : ''}
+          <div class="muted">${esc([s.school_phone, s.school_email].filter(Boolean).join(' · '))}</div>
+        </div>
+      </div>
+      <div style="text-align:center; font-weight:700; font-size:16px; letter-spacing:0.06em; margin-bottom:14px;">TRANSFER CERTIFICATE (TC)</div>
+      <table class="table">
+        <tbody>
+          <tr><td><strong>TC Number</strong></td><td><code>${esc(a.tc_number || 'PENDING')}</code></td><td><strong>Admission No</strong></td><td><code>${esc(a.application_no)}</code></td></tr>
+          <tr><td><strong>Student Name</strong></td><td>${esc(a.student_name)}</td><td><strong>Date of Birth</strong></td><td>${esc(a.dob || '—')}</td></tr>
+          <tr><td><strong>Parent / Guardian</strong></td><td>${esc(a.parent_name)}</td><td><strong>Academic Batch</strong></td><td>${esc(a.academic_batch || s.academic_year)}</td></tr>
+          <tr><td><strong>Last Class Studied</strong></td><td>${esc(a.grade)}</td><td><strong>Date of Leaving</strong></td><td>${esc(a.left_date || fmtDate(a.updated_at))}</td></tr>
+          <tr><td><strong>Conduct &amp; Character</strong></td><td>${esc(a.conduct_remark || 'Good')}</td><td><strong>Reason for Leaving</strong></td><td>${esc(a.leaving_reason || '—')}</td></tr>
+        </tbody>
+      </table>
+      <div style="display:flex; justify-content:space-between; margin-top:34px; font-size:12.5px;">
+        <span>Date of Issue: ${new Date().toISOString().slice(0, 10)}</span>
+        <strong>Principal / Authorized Signatory</strong>
+      </div>
+    </div>
+    <div class="form-actions no-print" style="margin-top:14px;">
+      <button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>
+      <button type="button" class="btn btn-primary" onclick="printCurrentModal()">🖨 Print Transfer Certificate</button>
+    </div>`
+  );
+};
+
+window.printCurrentModal = function () {
+  document.body.classList.add('printing-modal');
+  window.print();
+  setTimeout(() => document.body.classList.remove('printing-modal'), 300);
+};
+
+window.rejoinStudent = async function (admissionId) {
+  if (!confirm('Restore this student from Left back to Enrolled status?')) return;
+  try {
+    await api(`/api/admissions/${admissionId}/rejoin`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    closeModal();
+    toast('Student restored to Enrolled status', 'success');
+    await loadAdmissions();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+};
+
+/* ================= ATTENDANCE MODULE ================= */
+async function loadAttendanceView() {
+  const dateEl = document.getElementById('att-date');
+  if (dateEl && !dateEl.value) {
+    dateEl.value = new Date().toISOString().slice(0, 10);
+  }
+  if (state.activeAttTab === 'daily') {
+    await loadDailyAttendance();
+  } else {
+    await loadAttendanceSummary();
+  }
+}
+
+async function loadDailyAttendance() {
+  const date = document.getElementById('att-date').value || new Date().toISOString().slice(0, 10);
+  const grade = document.getElementById('att-grade').value || GRADES[0];
+  const data = await api(
+    `/api/attendance/students?date=${encodeURIComponent(date)}&grade=${encodeURIComponent(grade)}`
+  );
+  const tbody = document.querySelector('#att-daily-table tbody');
+  const canWrite = hasPerm('attendance:write');
+  tbody.innerHTML =
+    data.records
+      .map(
+        (r) => `
+      <tr data-att-adm="${r.admission_id}">
+        <td><code>${esc(r.application_no)}</code></td>
+        <td><strong>${esc(r.student_name)}</strong></td>
+        <td>${esc(r.academic_batch || state.settings.academic_year)}</td>
+        <td>${esc(r.parent_name)}<div class="muted">${esc(r.whatsapp_number)}</div></td>
+        <td>
+          <div class="att-pill-group">
+            ${['present', 'absent', 'late', 'leave']
+              .map(
+                (st) =>
+                  `<button type="button" class="att-pill ${r.status === st ? `active-${st}` : ''}" data-att-set="${st}" ${!canWrite ? 'disabled' : ''}>${st === 'present' ? 'P' : st === 'absent' ? 'A' : st === 'late' ? 'L' : 'LV'}</button>`
+              )
+              .join('')}
+          </div>
+          <input type="hidden" class="att-status-val" value="${esc(r.status)}" />
+        </td>
+        <td><input type="text" class="input att-remark-val" value="${esc(r.remarks)}" placeholder="Optional note" ${!canWrite ? 'disabled' : ''} /></td>
+      </tr>`
+      )
+      .join('') || `<tr><td colspan="6" class="muted">No enrolled students in ${esc(grade)}</td></tr>`;
+
+  tbody.querySelectorAll('[data-att-set]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const row = btn.closest('tr');
+      const nextSt = btn.dataset.attSet;
+      row.querySelector('.att-status-val').value = nextSt;
+      row.querySelectorAll('[data-att-set]').forEach((b) => {
+        b.className = `att-pill ${b.dataset.attSet === nextSt ? `active-${nextSt}` : ''}`;
+      });
+    });
+  });
+}
+
+async function saveDailyAttendance() {
+  const date = document.getElementById('att-date').value || new Date().toISOString().slice(0, 10);
+  const grade = document.getElementById('att-grade').value;
+  const rows = Array.from(document.querySelectorAll('#att-daily-table tbody tr[data-att-adm]'));
+  if (rows.length === 0) {
+    toast('No students loaded for this grade', 'error');
+    return;
+  }
+  const entries = rows.map((tr) => ({
+    admission_id: Number(tr.dataset.attAdm),
+    status: tr.querySelector('.att-status-val').value,
+    remarks: tr.querySelector('.att-remark-val').value,
+  }));
+  const sendAbsentAlerts = document.getElementById('att-send-alerts').checked;
+  const res = await api('/api/attendance/students', {
+    method: 'POST',
+    body: JSON.stringify({ date, grade, entries, sendAbsentAlerts }),
+  });
+  toast(
+    `Saved attendance (${res.present_count} P, ${res.absent_count} A)` +
+      (res.alerts_sent ? ` · ${res.alerts_sent} parent alert(s) queued` : ''),
+    'success'
+  );
+  await loadDailyAttendance();
+}
+
+async function loadAttendanceSummary() {
+  const q = new URLSearchParams();
+  const grade = document.getElementById('att-sum-grade').value;
+  const from = document.getElementById('att-sum-from').value;
+  const to = document.getElementById('att-sum-to').value;
+  if (grade) q.set('grade', grade);
+  if (from) q.set('from', from);
+  if (to) q.set('to', to);
+
+  const { summary } = await api(`/api/attendance/students/summary?${q.toString()}`);
+  const tbody = document.querySelector('#att-summary-table tbody');
+  tbody.innerHTML =
+    summary
+      .map(
+        (s) => `
+      <tr>
+        <td><code>${esc(s.application_no)}</code></td>
+        <td><strong>${esc(s.student_name)}</strong></td>
+        <td>${esc(s.grade)}</td>
+        <td class="num">${s.total_days}</td>
+        <td class="num">${s.present_days}</td>
+        <td class="num">${s.absent_days}</td>
+        <td class="num">${s.late_days + s.leave_days}</td>
+        <td class="num"><strong>${s.attendance_pct}%</strong></td>
+      </tr>`
+      )
+      .join('') || '<tr><td colspan="8" class="muted">No attendance records yet</td></tr>';
+}
+
+/* ================= EXAMS & REPORT CARDS ================= */
+async function loadExamsView() {
+  const grade = document.getElementById('exam-filter-grade').value;
+  const q = grade ? `?grade=${encodeURIComponent(grade)}` : '';
+  const { exams } = await api(`/api/exams${q}`);
+  state.exams = exams;
+  const canWrite = hasPerm('exams:write');
+
+  const tbody = document.querySelector('#exams-list-table tbody');
+  tbody.innerHTML =
+    exams
+      .map(
+        (ex) => `
+      <tr>
+        <td><strong>${esc(ex.name)}</strong><div class="muted">${esc(ex.academic_batch)}</div></td>
+        <td>${esc(ex.grade)}</td>
+        <td>${esc(ex.subject)}</td>
+        <td>${fmtDate(ex.exam_date)}</td>
+        <td class="num">${ex.max_marks}/${ex.pass_marks}</td>
+        <td>
+          <div class="btn-group">
+            <button type="button" class="btn btn-sm btn-secondary" onclick="loadExamMarksSheet(${ex.id})">Marks</button>
+            ${canWrite ? `<button type="button" class="btn btn-sm btn-danger" onclick="deleteExamRecord(${ex.id})">×</button>` : ''}
+          </div>
+        </td>
+      </tr>`
+      )
+      .join('') || '<tr><td colspan="6" class="muted">No exams scheduled</td></tr>';
+
+  if (state.activeExamId && exams.some((e) => e.id === state.activeExamId)) {
+    await window.loadExamMarksSheet(state.activeExamId);
+  }
+}
+
+function openNewExamModal() {
+  const gradeOpts = GRADES.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+  openModal(
+    'Schedule Exam / Assessment',
+    `<form id="new-exam-form" class="stack-form">
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Exam Name *</label>
+          <input type="text" name="name" class="input" placeholder="e.g. Unit Test 1 / Final Exam" required />
+        </div>
+        <div class="form-row">
+          <label>Grade *</label>
+          <select name="grade" class="input" required>${gradeOpts}</select>
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Subject *</label>
+          <input type="text" name="subject" class="input" placeholder="e.g. Mathematics" required />
+        </div>
+        <div class="form-row">
+          <label>Exam Date *</label>
+          <input type="date" name="exam_date" class="input" value="${new Date().toISOString().slice(0, 10)}" required />
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Maximum Marks</label>
+          <input type="number" name="max_marks" class="input" value="100" min="1" required />
+        </div>
+        <div class="form-row">
+          <label>Pass Marks</label>
+          <input type="number" name="pass_marks" class="input" value="35" min="0" required />
+        </div>
+      </div>
+      <div class="form-row">
+        <label>Academic Batch</label>
+        <input type="text" name="academic_batch" class="input" value="${esc(state.settings.academic_year || '2026-2027')}" required />
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Schedule Exam</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById('new-exam-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const res = await api('/api/exams', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: fd.get('name'),
+          grade: fd.get('grade'),
+          subject: fd.get('subject'),
+          exam_date: fd.get('exam_date'),
+          max_marks: Number(fd.get('max_marks')),
+          pass_marks: Number(fd.get('pass_marks')),
+          academic_batch: fd.get('academic_batch'),
+        }),
+      });
+      closeModal();
+      state.activeExamId = res.exam.id;
+      toast('Exam scheduled', 'success');
+      await loadExamsView();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+window.loadExamMarksSheet = async function (examId) {
+  state.activeExamId = examId;
+  const data = await api(`/api/exams/${examId}/marks`);
+  const ex = data.exam;
+  const canWrite = hasPerm('exams:write');
+
+  document.getElementById('marks-sheet-title').textContent =
+    `${ex.name} · ${ex.grade} · ${ex.subject} (Max ${ex.max_marks})`;
+  const saveBtn = document.getElementById('save-marks-btn');
+  if (saveBtn) {
+    saveBtn.style.display = canWrite && data.records.length > 0 ? '' : 'none';
+  }
+
+  document.getElementById('marks-sheet-wrap').innerHTML =
+    data.records.length > 0
+      ? `<div class="table-wrap">
+          <table class="table" id="marks-entry-table">
+            <thead>
+              <tr><th>Adm No</th><th>Student</th><th>Marks (/${ex.max_marks})</th><th>Grade</th><th>Remarks</th><th>Card</th></tr>
+            </thead>
+            <tbody>
+              ${data.records
+                .map(
+                  (r) => `
+                <tr data-mark-adm="${r.admission_id}">
+                  <td><code>${esc(r.application_no)}</code></td>
+                  <td><strong>${esc(r.student_name)}</strong></td>
+                  <td><input type="number" class="input mark-val" style="width:85px;" min="0" max="${ex.max_marks}" step="0.5" value="${r.marks_obtained !== null ? r.marks_obtained : ''}" ${!canWrite ? 'disabled' : ''} /></td>
+                  <td><span class="badge badge-${r.passed === false ? 'overdue' : r.passed === true ? 'paid' : 'applied'}">${esc(r.grade_letter)}${r.percentage !== null ? ` (${r.percentage}%)` : ''}</span></td>
+                  <td><input type="text" class="input mark-remark" value="${esc(r.remarks)}" placeholder="Optional" ${!canWrite ? 'disabled' : ''} /></td>
+                  <td><button type="button" class="btn btn-sm btn-secondary" onclick="openReportCardModal(${r.admission_id})">📄 Card</button></td>
+                </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>`
+      : '<p class="muted">No enrolled students found in this class.</p>';
+};
+
+window.deleteExamRecord = async function (examId) {
+  if (!confirm('Delete this exam and all entered marks?')) return;
+  try {
+    await api(`/api/exams/${examId}`, { method: 'DELETE' });
+    if (state.activeExamId === examId) state.activeExamId = null;
+    toast('Exam deleted', 'success');
+    await loadExamsView();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+};
+
+window.openReportCardModal = async function (admissionId) {
+  const data = await api(`/api/students/${admissionId}/report-card`);
+  const st = data.student;
+  const s = state.settings;
+  openModal(
+    `Progress Report Card — ${st.student_name}`,
+    `<div style="border:2px solid #1e293b; padding:18px; border-radius:10px; background:#fff;">
+      <div style="display:flex; align-items:center; gap:14px; border-bottom:2px solid #e2e8f0; padding-bottom:12px; margin-bottom:14px;">
+        ${s.logo_url ? `<img src="${esc(s.logo_url)}" style="width:50px;height:50px;object-fit:cover;border-radius:10px;" alt="Logo"/>` : ''}
+        <div>
+          <h2 style="margin:0; font-size:19px;">${esc(s.school_name)}</h2>
+          ${s.school_address ? `<div class="muted">${esc(s.school_address)}</div>` : ''}
+        </div>
+      </div>
+      <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:12px; font-size:13px;">
+        <div><strong>Student:</strong> ${esc(st.student_name)} (<code>${esc(st.application_no)}</code>)</div>
+        <div><strong>Class:</strong> ${esc(st.grade)} · <strong>Batch:</strong> ${esc(st.academic_batch || s.academic_year)}</div>
+      </div>
+      <table class="table">
+        <thead><tr><th>Exam</th><th>Subject</th><th class="num">Marks</th><th class="num">Max</th><th class="num">%</th><th>Grade</th><th>Result</th></tr></thead>
+        <tbody>
+          ${
+            data.subjects
+              .map(
+                (m) => `<tr><td>${esc(m.exam_name)}</td><td>${esc(m.subject)}</td><td class="num"><strong>${m.marks_obtained}</strong></td><td class="num">${m.max_marks}</td><td class="num">${m.percentage}%</td><td><strong>${esc(m.grade_letter)}</strong></td><td><span class="badge ${m.passed ? 'badge-paid' : 'badge-overdue'}">${m.passed ? 'PASS' : 'FAIL'}</span></td></tr>`
+              )
+              .join('') || '<tr><td colspan="7" class="muted">No exam marks recorded yet for this student.</td></tr>'
+          }
+        </tbody>
+      </table>
+      <div style="display:flex; justify-content:space-between; margin-top:14px; padding-top:10px; border-top:1px solid #e2e8f0; font-size:13px;">
+        <div><strong>Total:</strong> ${data.totals.total_obtained}/${data.totals.total_max} (${data.totals.overall_percentage}% · Grade ${esc(data.totals.overall_grade)})</div>
+        <div><strong>Attendance:</strong> ${data.attendance.attendance_pct !== null ? `${data.attendance.attendance_pct}% (${data.attendance.attended_days}/${data.attendance.total_days} days)` : 'No records'}</div>
+      </div>
+    </div>
+    <div class="form-actions no-print" style="margin-top:14px;">
+      <button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>
+      <button type="button" class="btn btn-primary" onclick="printCurrentModal()">🖨 Print Report Card</button>
+    </div>`
+  );
+};
 
 async function fetchFeesByAdmissionNo(rawAppNo) {
   const appNo = String(rawAppNo || '').trim();
@@ -2552,8 +3049,387 @@ async function loadSettingsView() {
   document.getElementById('set-smtp-pass').value = s.smtp_pass;
 }
 
-/* ================= STAFF & ROLES ================= */
+/* ================= STAFF, LEFT STAFF HR & ROLES ================= */
 async function loadStaffView() {
+  document.querySelectorAll('[data-staff-tab]').forEach((t) => {
+    t.classList.toggle('active', t.dataset.staffTab === state.activeStaffTab);
+  });
+  for (const p of ['directory', 'left', 'attendance', 'accounts']) {
+    const panel = document.getElementById(`staff-panel-${p}`);
+    if (panel) panel.style.display = state.activeStaffTab === p ? '' : 'none';
+  }
+
+  if (state.activeStaffTab === 'directory' && hasPerm('staff:read')) {
+    await loadStaffHrDirectory();
+  } else if (state.activeStaffTab === 'left' && hasPerm('staff:read')) {
+    await loadLeftStaffRegister();
+  } else if (state.activeStaffTab === 'attendance' && hasPerm('staff:read')) {
+    await loadStaffAttendance();
+  } else if (state.activeStaffTab === 'accounts' && hasPerm('users:manage')) {
+    await loadStaffAccounts();
+  }
+}
+
+async function loadStaffHrDirectory() {
+  const search = document.getElementById('staff-hr-search')?.value.trim() || '';
+  const q = new URLSearchParams({ status: 'active' });
+  if (search) q.set('search', search);
+  const data = await api(`/api/staff?${q.toString()}`);
+  state.hrStaff = data.staff || [];
+  const canWrite = hasPerm('staff:write');
+
+  const tbody = document.querySelector('#staff-hr-table tbody');
+  if (!tbody) return;
+  tbody.innerHTML =
+    state.hrStaff
+      .map(
+        (s) => `
+      <tr>
+        <td><code>${esc(s.emp_code)}</code></td>
+        <td><strong>${esc(s.full_name)}</strong><div class="muted">${esc(s.qualification || '')}</div></td>
+        <td>${esc(s.designation)}<div class="muted">${esc(s.department)}</div></td>
+        <td>${esc(s.phone || '—')}<div class="muted">${esc(s.email || '')}</div></td>
+        <td>${esc(s.assigned_grade || '—')}<div class="muted">${esc(s.subjects || '')}</div></td>
+        <td>${fmtDate(s.joining_date)}</td>
+        <td class="num">${fmtMoney(s.monthly_salary)}</td>
+        <td>
+          <div class="btn-group">
+            ${
+              canWrite
+                ? `<button type="button" class="btn btn-sm btn-secondary" onclick="openEditHrStaffModal(${s.id})">Edit</button>` +
+                  `<button type="button" class="btn btn-sm btn-danger" onclick="openMarkStaffLeftModal(${s.id})">Relieve / Left</button>`
+                : ''
+            }
+          </div>
+        </td>
+      </tr>`
+      )
+      .join('') || '<tr><td colspan="8" class="muted">No active staff records found</td></tr>';
+}
+
+async function loadLeftStaffRegister() {
+  const data = await api('/api/staff?status=left');
+  const leftList = data.staff || [];
+  state.hrStaff = leftList;
+  const canWrite = hasPerm('staff:write');
+
+  const tbody = document.querySelector('#staff-left-table tbody');
+  if (!tbody) return;
+  tbody.innerHTML =
+    leftList
+      .map(
+        (s) => `
+      <tr>
+        <td><code>${esc(s.emp_code)}</code></td>
+        <td><code>${esc(s.relieving_no || '—')}</code></td>
+        <td><strong>${esc(s.full_name)}</strong><div class="muted">${esc(s.email || s.phone || '')}</div></td>
+        <td>${esc(s.designation)}<div class="muted">${esc(s.department)}</div></td>
+        <td>${fmtDate(s.joining_date)} → <strong>${fmtDate(s.left_date)}</strong></td>
+        <td>${esc(s.leaving_reason || '—')}</td>
+        <td>
+          <div class="btn-group">
+            <button type="button" class="btn btn-sm btn-secondary" onclick="openRelievingLetterModal(${s.id})">📜 Certificate</button>
+            ${canWrite ? `<button type="button" class="btn btn-sm btn-primary" onclick="rejoinHrStaff(${s.id})">↩ Rejoin</button>` : ''}
+          </div>
+        </td>
+      </tr>`
+      )
+      .join('') || '<tr><td colspan="7" class="muted">No left / relieved staff records</td></tr>';
+}
+
+async function loadStaffAttendance() {
+  const dateEl = document.getElementById('staff-att-date');
+  if (dateEl && !dateEl.value) dateEl.value = new Date().toISOString().slice(0, 10);
+  const date = dateEl?.value || new Date().toISOString().slice(0, 10);
+  const data = await api(`/api/attendance/staff?date=${encodeURIComponent(date)}`);
+  const canWrite = hasPerm('staff:write');
+
+  const tbody = document.querySelector('#staff-att-table tbody');
+  if (!tbody) return;
+  tbody.innerHTML =
+    data.records
+      .map(
+        (r) => `
+      <tr data-satt-id="${r.staff_id}">
+        <td><code>${esc(r.emp_code)}</code></td>
+        <td><strong>${esc(r.full_name)}</strong></td>
+        <td>${esc(r.designation)} <span class="muted">(${esc(r.department)})</span></td>
+        <td>
+          <div class="att-pill-group">
+            ${['present', 'absent', 'late', 'leave']
+              .map(
+                (st) =>
+                  `<button type="button" class="att-pill ${r.status === st ? `active-${st}` : ''}" data-satt-set="${st}" ${!canWrite ? 'disabled' : ''}>${st === 'present' ? 'P' : st === 'absent' ? 'A' : st === 'late' ? 'L' : 'LV'}</button>`
+              )
+              .join('')}
+          </div>
+          <input type="hidden" class="satt-status-val" value="${esc(r.status)}" />
+        </td>
+        <td><input type="text" class="input satt-remark-val" value="${esc(r.remarks)}" placeholder="Optional note" ${!canWrite ? 'disabled' : ''} /></td>
+      </tr>`
+      )
+      .join('') || '<tr><td colspan="5" class="muted">No active staff profiles</td></tr>';
+
+  tbody.querySelectorAll('[data-satt-set]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const row = btn.closest('tr');
+      const nextSt = btn.dataset.sattSet;
+      row.querySelector('.satt-status-val').value = nextSt;
+      row.querySelectorAll('[data-satt-set]').forEach((b) => {
+        b.className = `att-pill ${b.dataset.sattSet === nextSt ? `active-${nextSt}` : ''}`;
+      });
+    });
+  });
+}
+
+function openNewHrStaffModal() {
+  const gradeOpts = '<option value="">None</option>' + GRADES.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+  openModal(
+    'Add School Staff Profile',
+    `<form id="new-hr-staff-form" class="stack-form">
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Full Name *</label>
+          <input type="text" name="full_name" class="input" required />
+        </div>
+        <div class="form-row">
+          <label>Designation *</label>
+          <input type="text" name="designation" class="input" placeholder="e.g. Science Teacher, Accountant" required />
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Department</label>
+          <select name="department" class="input">
+            <option value="Teaching">Teaching</option>
+            <option value="Administration">Administration</option>
+            <option value="Accounts & Office">Accounts &amp; Office</option>
+            <option value="Transport & Support">Transport &amp; Support</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>Staff Role</label>
+          <select name="role" class="input">
+            <option value="teacher">Teacher</option>
+            <option value="staff">Office Staff</option>
+            <option value="principal">Principal</option>
+            <option value="chairman">Chairman</option>
+            <option value="admin">School Admin</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Phone</label>
+          <input type="text" name="phone" class="input" />
+        </div>
+        <div class="form-row">
+          <label>Email</label>
+          <input type="email" name="email" class="input" />
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Qualification</label>
+          <input type="text" name="qualification" class="input" placeholder="e.g. M.Sc., B.Ed." />
+        </div>
+        <div class="form-row">
+          <label>Assigned Class</label>
+          <select name="assigned_grade" class="input">${gradeOpts}</select>
+        </div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row">
+          <label>Joining Date</label>
+          <input type="date" name="joining_date" class="input" value="${new Date().toISOString().slice(0, 10)}" />
+        </div>
+        <div class="form-row">
+          <label>Monthly Salary (${esc(state.settings.currency_symbol)})</label>
+          <input type="number" name="monthly_salary" class="input" min="0" value="25000" />
+        </div>
+      </div>
+      <div class="form-row">
+        <label>Subjects / Responsibilities</label>
+        <input type="text" name="subjects" class="input" placeholder="e.g. Mathematics, Physics" />
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Staff Profile</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById('new-hr-staff-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api('/api/staff', {
+        method: 'POST',
+        body: JSON.stringify({
+          full_name: fd.get('full_name'),
+          designation: fd.get('designation'),
+          department: fd.get('department'),
+          role: fd.get('role'),
+          phone: fd.get('phone'),
+          email: fd.get('email'),
+          qualification: fd.get('qualification'),
+          assigned_grade: fd.get('assigned_grade'),
+          joining_date: fd.get('joining_date'),
+          monthly_salary: Number(fd.get('monthly_salary') || 0),
+          subjects: fd.get('subjects'),
+        }),
+      });
+      closeModal();
+      toast('Staff profile added', 'success');
+      await loadStaffView();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+window.openEditHrStaffModal = function (staffId) {
+  const s = state.hrStaff.find((x) => Number(x.id) === Number(staffId));
+  if (!s) return;
+  const gradeOpts = '<option value="">None</option>' + GRADES.map((g) => `<option value="${esc(g)}" ${s.assigned_grade === g ? 'selected' : ''}>${esc(g)}</option>`).join('');
+  openModal(
+    `Edit Staff: ${s.full_name} (${s.emp_code})`,
+    `<form id="edit-hr-staff-form" class="stack-form">
+      <div class="grid-2-tight">
+        <div class="form-row"><label>Full Name *</label><input type="text" name="full_name" class="input" value="${esc(s.full_name)}" required /></div>
+        <div class="form-row"><label>Designation *</label><input type="text" name="designation" class="input" value="${esc(s.designation)}" required /></div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row"><label>Phone</label><input type="text" name="phone" class="input" value="${esc(s.phone)}" /></div>
+        <div class="form-row"><label>Email</label><input type="email" name="email" class="input" value="${esc(s.email)}" /></div>
+      </div>
+      <div class="grid-2-tight">
+        <div class="form-row"><label>Assigned Class</label><select name="assigned_grade" class="input">${gradeOpts}</select></div>
+        <div class="form-row"><label>Monthly Salary</label><input type="number" name="monthly_salary" class="input" min="0" value="${Number(s.monthly_salary || 0)}" /></div>
+      </div>
+      <div class="form-row"><label>Subjects</label><input type="text" name="subjects" class="input" value="${esc(s.subjects)}" /></div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Update Profile</button>
+      </div>
+    </form>`
+  );
+  document.getElementById('edit-hr-staff-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api(`/api/staff/${staffId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          full_name: fd.get('full_name'),
+          designation: fd.get('designation'),
+          phone: fd.get('phone'),
+          email: fd.get('email'),
+          assigned_grade: fd.get('assigned_grade'),
+          monthly_salary: Number(fd.get('monthly_salary') || 0),
+          subjects: fd.get('subjects'),
+        }),
+      });
+      closeModal();
+      toast('Staff profile updated', 'success');
+      await loadStaffView();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+};
+
+window.openMarkStaffLeftModal = function (staffId) {
+  const s = state.hrStaff.find((x) => Number(x.id) === Number(staffId));
+  if (!s) return;
+  openModal(
+    `Relieve / Mark Staff Left: ${s.full_name}`,
+    `<form id="mark-staff-left-form" class="stack-form">
+      <div class="form-row">
+        <label>Date of Leaving *</label>
+        <input type="date" name="left_date" class="input" value="${new Date().toISOString().slice(0, 10)}" required />
+      </div>
+      <div class="form-row">
+        <label>Reason for Leaving / Relieving *</label>
+        <input type="text" name="leaving_reason" class="input" placeholder="e.g. Resigned for higher studies / Relocated" required />
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" name="deactivate_login" checked />
+        Automatically disable portal login account (if matching email exists)
+      </label>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-danger">Confirm Relieving</button>
+      </div>
+    </form>`
+  );
+  document.getElementById('mark-staff-left-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api(`/api/staff/${staffId}/leave`, {
+        method: 'POST',
+        body: JSON.stringify({
+          left_date: fd.get('left_date'),
+          leaving_reason: fd.get('leaving_reason'),
+          deactivate_login: fd.get('deactivate_login') === 'on',
+        }),
+      });
+      closeModal();
+      toast('Staff marked Left & Relieving number generated', 'success');
+      state.activeStaffTab = 'left';
+      await loadStaffView();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+};
+
+window.openRelievingLetterModal = function (staffId) {
+  const s = state.hrStaff.find((x) => Number(x.id) === Number(staffId));
+  if (!s) return;
+  const sch = state.settings;
+  openModal(
+    `Relieving Certificate — ${s.relieving_no || s.emp_code}`,
+    `<div style="border:2px solid #0f172a; padding:20px; border-radius:10px; background:#fff;">
+      <div style="display:flex; align-items:center; gap:14px; border-bottom:2px solid #e2e8f0; padding-bottom:12px; margin-bottom:16px;">
+        ${sch.logo_url ? `<img src="${esc(sch.logo_url)}" style="width:50px;height:50px;object-fit:cover;border-radius:10px;" alt="Logo"/>` : ''}
+        <div>
+          <h2 style="margin:0; font-size:19px;">${esc(sch.school_name)}</h2>
+          ${sch.school_address ? `<div class="muted">${esc(sch.school_address)}</div>` : ''}
+        </div>
+      </div>
+      <div style="text-align:center; font-weight:700; font-size:16px; letter-spacing:0.06em; margin-bottom:14px;">EXPERIENCE &amp; RELIEVING CERTIFICATE</div>
+      <p style="line-height:1.6;">
+        This is to certify that <strong>${esc(s.full_name)}</strong> (Employee Code: <code>${esc(s.emp_code)}</code>) served in our institution as <strong>${esc(s.designation)}</strong> (${esc(s.department)} Department) from <strong>${fmtDate(s.joining_date)}</strong> to <strong>${fmtDate(s.left_date)}</strong>.
+      </p>
+      <p style="line-height:1.6;">
+        Relieving Reference: <code>${esc(s.relieving_no || '—')}</code> · Reason: ${esc(s.leaving_reason || 'Relieved cleanly')}. We wish them all the best in their future endeavors.
+      </p>
+      <div style="display:flex; justify-content:space-between; margin-top:34px; font-size:12.5px;">
+        <span>Date: ${new Date().toISOString().slice(0, 10)}</span>
+        <strong>Principal / Management</strong>
+      </div>
+    </div>
+    <div class="form-actions no-print" style="margin-top:14px;">
+      <button type="button" class="btn btn-secondary" onclick="closeModal()">Close</button>
+      <button type="button" class="btn btn-primary" onclick="printCurrentModal()">🖨 Print Certificate</button>
+    </div>`
+  );
+};
+
+window.rejoinHrStaff = async function (staffId) {
+  if (!confirm('Restore this staff member back to Active Staff Directory?')) return;
+  try {
+    await api(`/api/staff/${staffId}/rejoin`, { method: 'POST' });
+    toast('Staff restored to Active Directory', 'success');
+    await loadStaffView();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+};
+
+async function loadStaffAccounts() {
   if (!hasPerm('users:manage')) return;
   const data = await api('/api/users');
   state.staffUsers = data.users || [];
@@ -2845,6 +3721,99 @@ function bindEvents() {
   if (newStaffBtn) {
     newStaffBtn.addEventListener('click', openNewStaffModal);
   }
+
+  document.querySelectorAll('[data-adm-tab]').forEach((tab) => {
+    tab.addEventListener('click', async () => {
+      state.activeAdmTab = tab.dataset.admTab;
+      document.querySelectorAll('[data-adm-tab]').forEach((t) => t.classList.toggle('active', t === tab));
+      await loadAdmissions();
+    });
+  });
+
+  document.querySelectorAll('[data-att-tab]').forEach((tab) => {
+    tab.addEventListener('click', async () => {
+      state.activeAttTab = tab.dataset.attTab;
+      document.querySelectorAll('[data-att-tab]').forEach((t) => t.classList.toggle('active', t === tab));
+      document.getElementById('att-panel-daily').style.display = state.activeAttTab === 'daily' ? '' : 'none';
+      document.getElementById('att-panel-summary').style.display = state.activeAttTab === 'summary' ? '' : 'none';
+      await loadAttendanceView();
+    });
+  });
+
+  document.getElementById('att-load-btn')?.addEventListener('click', loadDailyAttendance);
+  document.getElementById('att-grade')?.addEventListener('change', loadDailyAttendance);
+  document.getElementById('att-date')?.addEventListener('change', loadDailyAttendance);
+  document.getElementById('att-mark-all-btn')?.addEventListener('click', () => {
+    document.querySelectorAll('#att-daily-table tbody tr[data-att-adm]').forEach((row) => {
+      row.querySelector('.att-status-val').value = 'present';
+      row.querySelectorAll('[data-att-set]').forEach((b) => {
+        b.className = `att-pill ${b.dataset.attSet === 'present' ? 'active-present' : ''}`;
+      });
+    });
+  });
+  document.getElementById('att-save-btn')?.addEventListener('click', () => {
+    saveDailyAttendance().catch((err) => toast(err.message, 'error'));
+  });
+  document.getElementById('att-sum-refresh-btn')?.addEventListener('click', loadAttendanceSummary);
+
+  document.getElementById('new-exam-btn')?.addEventListener('click', openNewExamModal);
+  document.getElementById('exam-filter-grade')?.addEventListener('change', loadExamsView);
+  document.getElementById('save-marks-btn')?.addEventListener('click', async () => {
+    if (!state.activeExamId) return;
+    const entries = [];
+    document.querySelectorAll('#marks-entry-table tbody tr[data-mark-adm]').forEach((tr) => {
+      const raw = tr.querySelector('.mark-val').value;
+      if (raw !== '') {
+        entries.push({
+          admission_id: Number(tr.dataset.markAdm),
+          marks_obtained: Number(raw),
+          remarks: tr.querySelector('.mark-remark').value,
+        });
+      }
+    });
+    if (entries.length === 0) {
+      toast('Enter marks for at least one student', 'error');
+      return;
+    }
+    try {
+      await api(`/api/exams/${state.activeExamId}/marks`, {
+        method: 'POST',
+        body: JSON.stringify({ entries }),
+      });
+      toast('Exam marks saved', 'success');
+      await window.loadExamMarksSheet(state.activeExamId);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  document.querySelectorAll('[data-staff-tab]').forEach((tab) => {
+    tab.addEventListener('click', async () => {
+      state.activeStaffTab = tab.dataset.staffTab;
+      await loadStaffView();
+    });
+  });
+  document.getElementById('new-hr-staff-btn')?.addEventListener('click', openNewHrStaffModal);
+  document.getElementById('staff-hr-search')?.addEventListener('input', loadStaffHrDirectory);
+  document.getElementById('staff-att-load-btn')?.addEventListener('click', loadStaffAttendance);
+  document.getElementById('staff-att-save-btn')?.addEventListener('click', async () => {
+    const date = document.getElementById('staff-att-date')?.value || new Date().toISOString().slice(0, 10);
+    const entries = Array.from(document.querySelectorAll('#staff-att-table tbody tr[data-satt-id]')).map((tr) => ({
+      staff_id: Number(tr.dataset.sattId),
+      status: tr.querySelector('.satt-status-val').value,
+      remarks: tr.querySelector('.satt-remark-val').value,
+    }));
+    if (entries.length === 0) return toast('No active staff rows to save', 'error');
+    try {
+      await api('/api/attendance/staff', {
+        method: 'POST',
+        body: JSON.stringify({ date, entries }),
+      });
+      toast('Staff attendance saved', 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });

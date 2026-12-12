@@ -901,4 +901,215 @@ describe('SchoolDesk Node.ts API', () => {
     assert.equal(gradData.admission.status, 'graduated');
     assert.equal(gradData.admission.academic_batch, '2026-2027');
   });
+
+  it('supports Left Students/TC no-dues guard, Staff HR/Left Staff, Attendance alerts, and Exams/Report Cards', async () => {
+    const teacherLogin = await loginAs('teacher', 'Teacher@123');
+    assert.equal(teacherLogin.status, 200);
+    const teacherToken = teacherLogin.body.token;
+
+    // 1. Left Student + TC with pending fee no-dues guard
+    const stuRes = await apiFetch('/api/admissions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        student_name: 'Karan Bedi',
+        grade: 'Grade 5',
+        parent_name: 'Suresh Bedi',
+        parent_phone: '9833001122',
+        status: 'enrolled',
+        autoGenerateFees: true,
+      }),
+    });
+    assert.equal(stuRes.status, 201);
+    const stuJson = (await stuRes.json()) as { admission: { id: number } };
+
+    // Blocked without override when fees are unpaid
+    const leaveBlock = await apiFetch(`/api/admissions/${stuJson.admission.id}/leave`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ leaving_reason: 'Relocation' }),
+    });
+    assert.equal(leaveBlock.status, 400);
+
+    // Allowed with admin override
+    const leaveOk = await apiFetch(`/api/admissions/${stuJson.admission.id}/leave`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        leaving_reason: 'Relocated to Pune',
+        conduct_remark: 'Very Good',
+        force_with_dues: true,
+        sendNotification: true,
+      }),
+    });
+    assert.equal(leaveOk.status, 200);
+    const leaveData = (await leaveOk.json()) as {
+      tc_number: string;
+      admission: { status: string; tc_number: string; leaving_reason: string };
+    };
+    assert.ok(leaveData.tc_number.startsWith('TC-'));
+    assert.equal(leaveData.admission.status, 'left');
+
+    const leftCsvRes = await apiFetch('/api/reports/export/left_students');
+    assert.equal(leftCsvRes.status, 200);
+    assert.ok((await leftCsvRes.text()).includes('Karan Bedi'));
+
+    // Restore left student
+    const rejoinStu = await apiFetch(`/api/admissions/${stuJson.admission.id}/rejoin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(rejoinStu.status, 200);
+    assert.equal(((await rejoinStu.json()) as { admission: { status: string } }).admission.status, 'enrolled');
+
+    // 2. Staff HR Directory + Left Staff + Staff Attendance (blocked for teacher)
+    const teacherStaffDeny = await apiFetch('/api/staff', {}, teacherToken);
+    assert.equal(teacherStaffDeny.status, 403);
+
+    const createHrStaff = await apiFetch('/api/staff', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        full_name: 'Deepa Krishnan',
+        designation: 'English Teacher',
+        department: 'Teaching',
+        role: 'teacher',
+        phone: '9845112233',
+        email: 'deepa@school.edu',
+        assigned_grade: 'Grade 5',
+        monthly_salary: 38000,
+      }),
+    });
+    assert.equal(createHrStaff.status, 201);
+    const createdHr = (await createHrStaff.json()) as { staff: { id: number; emp_code: string; status: string } };
+    assert.ok(createdHr.staff.emp_code.startsWith('EMP-'));
+    assert.equal(createdHr.staff.status, 'active');
+
+    // Save staff attendance while active
+    const staffAttRes = await apiFetch('/api/attendance/staff', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        date: '2026-12-12',
+        entries: [{ staff_id: createdHr.staff.id, status: 'present', remarks: 'On time' }],
+      }),
+    });
+    assert.equal(staffAttRes.status, 200);
+
+    // Mark staff Left -> Relieving number issued -> Left Staff CSV
+    const markStaffLeftRes = await apiFetch(`/api/staff/${createdHr.staff.id}/leave`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ leaving_reason: 'Personal reasons' }),
+    });
+    assert.equal(markStaffLeftRes.status, 200);
+    const leftStaffJson = (await markStaffLeftRes.json()) as {
+      staff: { status: string; relieving_no: string };
+    };
+    assert.equal(leftStaffJson.staff.status, 'left');
+    assert.ok(leftStaffJson.staff.relieving_no.startsWith('REL-'));
+
+    const leftStaffCsv = await (await apiFetch('/api/reports/export/left_staff')).text();
+    assert.ok(leftStaffCsv.includes('Deepa Krishnan'));
+
+    // Rejoin staff
+    const rejoinStaffRes = await apiFetch(`/api/staff/${createdHr.staff.id}/rejoin`, {
+      method: 'POST',
+    });
+    assert.equal(rejoinStaffRes.status, 200);
+    assert.equal(((await rejoinStaffRes.json()) as { staff: { status: string } }).staff.status, 'active');
+
+    // 3. Student Attendance (Teacher allowed) + Absentee Alert + Summary
+    const sheetRes = await apiFetch('/api/attendance/students?date=2026-12-12&grade=Grade%205', {}, teacherToken);
+    assert.equal(sheetRes.status, 200);
+    const sheetJson = (await sheetRes.json()) as { records: Array<{ admission_id: number }> };
+    assert.ok(sheetJson.records.length >= 2);
+
+    const saveAttRes = await apiFetch(
+      '/api/attendance/students',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          date: '2026-12-12',
+          grade: 'Grade 5',
+          sendAbsentAlerts: true,
+          entries: [
+            { admission_id: sheetJson.records[0].admission_id, status: 'absent', remarks: 'Fever' },
+            { admission_id: sheetJson.records[1].admission_id, status: 'present' },
+          ],
+        }),
+      },
+      teacherToken
+    );
+    assert.equal(saveAttRes.status, 200);
+    const saveAttJson = (await saveAttRes.json()) as { present_count: number; absent_count: number; alerts_sent: number };
+    assert.equal(saveAttJson.present_count, 1);
+    assert.equal(saveAttJson.absent_count, 1);
+    assert.equal(saveAttJson.alerts_sent, 1);
+
+    const attSumRes = await apiFetch('/api/attendance/students/summary?grade=Grade%205', {}, teacherToken);
+    assert.equal(attSumRes.status, 200);
+    const attSum = (await attSumRes.json()) as { summary: Array<{ attendance_pct: number }> };
+    assert.ok(attSum.summary.length >= 2);
+
+    // 4. Exams, Marks Entry & Printable Progress Report Card (Teacher allowed)
+    const exRes = await apiFetch(
+      '/api/exams',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Unit Test 1',
+          grade: 'Grade 5',
+          subject: 'Science',
+          exam_date: '2026-12-10',
+          max_marks: 50,
+          pass_marks: 18,
+        }),
+      },
+      teacherToken
+    );
+    assert.equal(exRes.status, 201);
+    const examObj = ((await exRes.json()) as { exam: { id: number } }).exam;
+
+    // Reject out-of-range marks (> 50)
+    const badMarks = await apiFetch(
+      `/api/exams/${examObj.id}/marks`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          entries: [{ admission_id: sheetJson.records[0].admission_id, marks_obtained: 80 }],
+        }),
+      },
+      teacherToken
+    );
+    assert.equal(badMarks.status, 400);
+
+    const marksOk = await apiFetch(
+      `/api/exams/${examObj.id}/marks`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          entries: [{ admission_id: sheetJson.records[0].admission_id, marks_obtained: 46, remarks: 'Great work' }],
+        }),
+      },
+      teacherToken
+    );
+    assert.equal(marksOk.status, 200);
+
+    const rcRes = await apiFetch(`/api/students/${sheetJson.records[0].admission_id}/report-card`, {}, teacherToken);
+    assert.equal(rcRes.status, 200);
+    const rc = (await rcRes.json()) as {
+      subjects: Array<{ subject: string; grade_letter: string; passed: boolean }>;
+      totals: { overall_percentage: number; overall_grade: string };
+      attendance: { total_days: number };
+    };
+    assert.ok(rc.subjects.some((s) => s.subject === 'Science' && s.grade_letter === 'A+' && s.passed));
+    assert.ok(rc.totals.overall_percentage >= 90);
+    assert.equal(rc.attendance.total_days, 1);
+  });
 });

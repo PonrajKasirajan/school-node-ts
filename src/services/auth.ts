@@ -16,9 +16,15 @@ export type Permission =
   | 'tenant:manage'
   | 'settings:manage'
   | 'users:manage'
+  | 'staff:read'
+  | 'staff:write'
   | 'audit:read'
   | 'admissions:read'
   | 'admissions:write'
+  | 'attendance:read'
+  | 'attendance:write'
+  | 'exams:read'
+  | 'exams:write'
   | 'fees:read'
   | 'fees:collect'
   | 'fees:structure'
@@ -32,9 +38,15 @@ const ROLE_PERMISSIONS: Record<StaffRole, ReadonlySet<Permission>> = {
     'tenant:manage',
     'settings:manage',
     'users:manage',
+    'staff:read',
+    'staff:write',
     'audit:read',
     'admissions:read',
     'admissions:write',
+    'attendance:read',
+    'attendance:write',
+    'exams:read',
+    'exams:write',
     'fees:read',
     'fees:collect',
     'fees:structure',
@@ -46,9 +58,15 @@ const ROLE_PERMISSIONS: Record<StaffRole, ReadonlySet<Permission>> = {
   admin: new Set<Permission>([
     'settings:manage',
     'users:manage',
+    'staff:read',
+    'staff:write',
     'audit:read',
     'admissions:read',
     'admissions:write',
+    'attendance:read',
+    'attendance:write',
+    'exams:read',
+    'exams:write',
     'fees:read',
     'fees:collect',
     'fees:structure',
@@ -58,9 +76,12 @@ const ROLE_PERMISSIONS: Record<StaffRole, ReadonlySet<Permission>> = {
     'reports:financial',
   ]),
   chairman: new Set<Permission>([
+    'staff:read',
     'audit:read',
     'admissions:read',
     'admissions:write',
+    'attendance:read',
+    'exams:read',
     'fees:read',
     'comm:read',
     'comm:send',
@@ -68,9 +89,15 @@ const ROLE_PERMISSIONS: Record<StaffRole, ReadonlySet<Permission>> = {
     'reports:financial',
   ]),
   principal: new Set<Permission>([
+    'staff:read',
+    'staff:write',
     'audit:read',
     'admissions:read',
     'admissions:write',
+    'attendance:read',
+    'attendance:write',
+    'exams:read',
+    'exams:write',
     'fees:read',
     'comm:read',
     'comm:send',
@@ -78,8 +105,12 @@ const ROLE_PERMISSIONS: Record<StaffRole, ReadonlySet<Permission>> = {
     'reports:financial',
   ]),
   staff: new Set<Permission>([
+    'staff:read',
     'admissions:read',
     'admissions:write',
+    'attendance:read',
+    'attendance:write',
+    'exams:read',
     'fees:read',
     'fees:collect',
     'comm:read',
@@ -89,6 +120,10 @@ const ROLE_PERMISSIONS: Record<StaffRole, ReadonlySet<Permission>> = {
   ]),
   teacher: new Set<Permission>([
     'admissions:read',
+    'attendance:read',
+    'attendance:write',
+    'exams:read',
+    'exams:write',
     'comm:read',
     'comm:send',
     'reports:read',
