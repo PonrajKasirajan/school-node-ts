@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { getTenantById, seedTenantDefaultSettings } from '../db.ts';
+import { getTenantById, sanitizeSafeUrl, seedTenantDefaultSettings } from '../db.ts';
 import type { CreateTenantInput, Tenant, UpdateTenantInput } from '../types.ts';
 
 function slugify(text: string): string {
@@ -33,6 +33,9 @@ export function createTenant(db: DatabaseSync, input: CreateTenantInput): Tenant
     throw new Error(`Tenant slug "${slug}" already exists`);
   }
 
+  const safeLogo = sanitizeSafeUrl(input.logo_url, { allowDataImage: true });
+  const safeWebsite = sanitizeSafeUrl(input.website);
+
   const now = new Date().toISOString();
   const info = db
     .prepare(
@@ -47,11 +50,11 @@ export function createTenant(db: DatabaseSync, input: CreateTenantInput): Tenant
       input.tagline?.trim() ?? '',
       input.academic_year?.trim() || '2026-2027',
       input.currency_symbol?.trim() || '₹',
-      input.logo_url?.trim() ?? '',
+      safeLogo,
       input.address?.trim() ?? '',
       input.phone?.trim() ?? '',
       input.email?.trim() ?? '',
-      input.website?.trim() ?? '',
+      safeWebsite,
       input.primary_color?.trim() || '#2563eb',
       now
     );
@@ -92,11 +95,15 @@ export function updateTenant(
   const nextName = input.name?.trim() || existing.name;
   const nextAcademicYear = input.academic_year?.trim() || existing.academic_year;
   const nextCurrency = input.currency_symbol?.trim() || existing.currency_symbol;
-  const nextLogo = input.logo_url !== undefined ? input.logo_url.trim() : existing.logo_url;
+  const nextLogo =
+    input.logo_url !== undefined
+      ? sanitizeSafeUrl(input.logo_url, { allowDataImage: true })
+      : existing.logo_url;
   const nextAddress = input.address !== undefined ? input.address.trim() : existing.address;
   const nextPhone = input.phone !== undefined ? input.phone.trim() : existing.phone;
   const nextEmail = input.email !== undefined ? input.email.trim() : existing.email;
-  const nextWebsite = input.website !== undefined ? input.website.trim() : existing.website;
+  const nextWebsite =
+    input.website !== undefined ? sanitizeSafeUrl(input.website) : existing.website;
   const nextColor = input.primary_color?.trim() || existing.primary_color;
   const nextTagline = input.tagline !== undefined ? input.tagline.trim() : existing.tagline;
 

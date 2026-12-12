@@ -77,6 +77,21 @@ function fmtDateTime(iso) {
   return d.toLocaleString();
 }
 
+function safeHref(url) {
+  const s = String(url ?? '').trim();
+  if (!s) return '';
+  if (s.startsWith('/') && !s.startsWith('//')) return s;
+  try {
+    const parsed = new URL(s, window.location.origin);
+    if (['http:', 'https:', 'mailto:'].includes(parsed.protocol)) {
+      return s;
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
 function toast(msg, type = 'info', actionLink = '', actionLabel = 'Open in WhatsApp →') {
   const container = document.getElementById('toast-container');
   const el = document.createElement('div');
@@ -85,11 +100,12 @@ function toast(msg, type = 'info', actionLink = '', actionLabel = 'Open in Whats
   span.textContent = msg;
   el.appendChild(span);
 
-  if (actionLink) {
+  const safeLink = safeHref(actionLink);
+  if (safeLink) {
     const link = document.createElement('a');
-    link.href = actionLink;
+    link.href = safeLink;
     link.target = '_blank';
-    link.rel = 'noopener';
+    link.rel = 'noopener noreferrer';
     link.textContent = ` ${actionLabel}`;
     link.style.color = '#ffffff';
     link.style.fontWeight = '700';
@@ -99,7 +115,7 @@ function toast(msg, type = 'info', actionLink = '', actionLabel = 'Open in Whats
   }
 
   container.appendChild(el);
-  setTimeout(() => el.remove(), actionLink ? 7500 : 3600);
+  setTimeout(() => el.remove(), safeLink ? 7500 : 3600);
 }
 
 async function api(path, options = {}) {
@@ -177,37 +193,38 @@ async function loadAuthContext() {
   state.authContext = ctx;
   applyLoginBrand(ctx.tenant);
 
-  const isBk = ctx.tenant?.slug === 'butterfly-kids';
-  const prefix = isBk ? 'bk.' : '';
-  const demoAccounts = Array.isArray(ctx.demo_accounts)
-    ? ctx.demo_accounts
-    : [
-        { role: 'super_admin', username: 'superadmin', password: 'SuperAdmin@123' },
-        { role: 'admin', username: `${prefix}admin`, password: 'Admin@123' },
-        { role: 'chairman', username: `${prefix}chairman`, password: 'Chairman@123' },
-        { role: 'principal', username: `${prefix}principal`, password: 'Principal@123' },
-        { role: 'teacher', username: `${prefix}teacher`, password: 'Teacher@123' },
-        { role: 'staff', username: `${prefix}staff`, password: 'Staff@123' },
-      ];
+  const addrEl = document.getElementById('login-school-address');
+  if (addrEl && ctx.tenant) {
+    const details = [ctx.tenant.address, ctx.tenant.phone ? `Tel: ${ctx.tenant.phone}` : '']
+      .filter(Boolean)
+      .join(' · ');
+    addrEl.textContent = details;
+  }
 
+  const demoBox = document.getElementById('login-demo-box');
   const demoWrap = document.getElementById('demo-role-buttons');
-  if (demoWrap) {
-    demoWrap.innerHTML = demoAccounts
-      .map(
-        (acc) => `
-        <button type="button" class="demo-role-btn" data-demo-user="${esc(acc.username)}" data-demo-pass="${esc(acc.password)}">
-          <span>${esc(ROLE_LABELS[acc.role] || acc.role)}</span>
-          <code>${esc(acc.username)}</code>
-        </button>`
-      )
-      .join('');
-    demoWrap.querySelectorAll('.demo-role-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document.getElementById('login-username').value = btn.dataset.demoUser;
-        document.getElementById('login-password').value = btn.dataset.demoPass;
-        document.getElementById('login-form').requestSubmit();
+  if (demoBox && demoWrap) {
+    if (ctx.demo_login_enabled && Array.isArray(ctx.demo_usernames)) {
+      demoBox.style.display = 'block';
+      demoWrap.innerHTML = ctx.demo_usernames
+        .map(
+          (acc) => `
+          <button type="button" class="demo-role-btn" data-demo-user="${esc(acc.username)}">
+            <span>${esc(ROLE_LABELS[acc.role] || acc.role)}</span>
+            <code>${esc(acc.username)}</code>
+          </button>`
+        )
+        .join('');
+      demoWrap.querySelectorAll('.demo-role-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.getElementById('login-username').value = btn.dataset.demoUser;
+          document.getElementById('login-password').focus();
+        });
       });
-    });
+    } else {
+      demoBox.style.display = 'none';
+      demoWrap.innerHTML = '';
+    }
   }
 }
 
@@ -241,8 +258,12 @@ function applyRoleUI() {
   toggleEl('#new-invoice-btn', hasPerm('fees:collect'));
   toggleEl('#remind-all-btn, #remind-all-email-btn', hasPerm('comm:send') && hasPerm('fees:read'));
   toggleEl('[data-rep-tab="fees"], [data-rep-tab="defaulters"]', hasPerm('reports:financial'));
+  toggleEl('[data-rep-tab="audit"]', hasPerm('audit:read'));
 
   if (!hasPerm('reports:financial') && (state.activeReportTab === 'fees' || state.activeReportTab === 'defaulters')) {
+    state.activeReportTab = 'summary';
+  }
+  if (!hasPerm('audit:read') && state.activeReportTab === 'audit') {
     state.activeReportTab = 'summary';
   }
   if (!hasPerm('fees:structure') && state.activeFeeTab === 'structures') {
@@ -293,6 +314,53 @@ async function performLogout() {
   }
   showLoginScreen();
   await loadAuthContext();
+}
+
+function openChangePasswordModal() {
+  openModal(
+    'Change My Password',
+    `<form id="change-pw-form" class="stack-form">
+      <p class="muted" style="margin:0;">Signed in as <strong>${esc(state.user?.username || '')}</strong>. Changing your password will sign out any other active browser sessions.</p>
+      <div class="form-row">
+        <label>Current Password *</label>
+        <input type="password" name="current_password" class="input" required autocomplete="current-password" />
+      </div>
+      <div class="form-row">
+        <label>New Password * (min 8 chars, include letters &amp; numbers)</label>
+        <input type="password" name="new_password" class="input" minlength="8" required autocomplete="new-password" />
+      </div>
+      <div class="form-row">
+        <label>Confirm New Password *</label>
+        <input type="password" name="confirm_password" class="input" minlength="8" required autocomplete="new-password" />
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Update Password</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById('change-pw-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const currentPassword = String(fd.get('current_password') || '');
+    const newPassword = String(fd.get('new_password') || '');
+    const confirmPassword = String(fd.get('confirm_password') || '');
+    if (newPassword !== confirmPassword) {
+      toast('New password and confirmation do not match', 'error');
+      return;
+    }
+    try {
+      await api('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+      });
+      closeModal();
+      toast('Password updated and other sessions revoked', 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
 }
 
 function readImageAsDataUrl(file) {
@@ -2138,6 +2206,29 @@ async function loadReportsView() {
           </table>
         </div>
       </div>`;
+  } else if (tab === 'audit') {
+    const data = await api('/api/audit-logs');
+    container.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <h2>Security &amp; Activity Audit Log (${data.logs.length})</h2>
+          <a class="btn btn-sm btn-secondary no-print" href="/api/audit-logs/export">⬇ Export Audit CSV</a>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Timestamp</th><th>User</th><th>Role</th><th>Action</th><th>Entity</th><th>Summary</th><th>IP</th></tr></thead>
+            <tbody>
+              ${
+                data.logs
+                  .map(
+                    (l) => `<tr><td>${fmtDateTime(l.created_at)}</td><td><code>${esc(l.username || 'system')}</code></td><td>${esc(ROLE_LABELS[l.role] || l.role || '—')}</td><td><span class="badge badge-${l.action.includes('FAIL') ? 'overdue' : l.action.includes('DELETE') ? 'rejected' : 'applied'}">${esc(l.action)}</span></td><td>${esc(l.entity_type)}${l.entity_id ? ` #${esc(l.entity_id)}` : ''}</td><td>${esc(l.summary)}</td><td class="muted">${esc(l.ip_address || '—')}</td></tr>`
+                  )
+                  .join('') || '<tr><td colspan="7" class="muted">No security audit events recorded yet</td></tr>'
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>`;
   }
 }
 
@@ -2271,8 +2362,8 @@ function openNewStaffModal() {
       </div>
       ${tenantRow}
       <div class="form-row">
-        <label>Password * (min 6 characters)</label>
-        <input type="password" name="password" class="input" minlength="6" required />
+        <label>Password * (min 8 chars, include letters &amp; numbers)</label>
+        <input type="password" name="password" class="input" minlength="8" required />
       </div>
       <div class="form-actions">
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
@@ -2348,8 +2439,8 @@ window.openEditStaffModal = function (userId) {
         </div>
       </div>
       <div class="form-row">
-        <label>Reset Password (leave blank to keep current)</label>
-        <input type="password" name="password" class="input" minlength="6" placeholder="Optional new password" />
+        <label>Reset Password (leave blank to keep current; min 8 chars + number)</label>
+        <input type="password" name="password" class="input" minlength="8" placeholder="Optional new password" />
       </div>
       <div class="form-actions">
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
@@ -2432,6 +2523,36 @@ function bindEvents() {
   const logoutBtn = document.getElementById('logout-btn');
   if (logoutBtn) {
     logoutBtn.addEventListener('click', performLogout);
+  }
+
+  const togglePwBtn = document.getElementById('toggle-login-pw');
+  if (togglePwBtn) {
+    togglePwBtn.addEventListener('click', () => {
+      const pwInput = document.getElementById('login-password');
+      if (!pwInput) return;
+      const showing = pwInput.type === 'text';
+      pwInput.type = showing ? 'password' : 'text';
+      togglePwBtn.textContent = showing ? 'Show' : 'Hide';
+    });
+  }
+
+  const changePwBtn = document.getElementById('change-password-btn');
+  if (changePwBtn) {
+    changePwBtn.addEventListener('click', openChangePasswordModal);
+  }
+  const settingsChangePwBtn = document.getElementById('settings-change-pw-btn');
+  if (settingsChangePwBtn) {
+    settingsChangePwBtn.addEventListener('click', openChangePasswordModal);
+  }
+  const settingsViewAuditBtn = document.getElementById('settings-view-audit-btn');
+  if (settingsViewAuditBtn) {
+    settingsViewAuditBtn.addEventListener('click', async () => {
+      state.activeReportTab = 'audit';
+      document.querySelectorAll('[data-rep-tab]').forEach((t) => {
+        t.classList.toggle('active', t.dataset.repTab === 'audit');
+      });
+      await switchView('reports');
+    });
   }
 
   const newStaffBtn = document.getElementById('new-staff-btn');

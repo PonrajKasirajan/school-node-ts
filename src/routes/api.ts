@@ -11,14 +11,17 @@ import {
 import {
   SESSION_COOKIE_NAME,
   authenticateUser,
+  changeOwnPassword,
   createUser,
   deleteUser,
   getPermissionsForRole,
+  hasPermission,
   listUsers,
   requirePermission,
   revokeSession,
   updateUser,
 } from '../services/auth.ts';
+import { listAuditLogs, recordAudit } from '../services/audit.ts';
 import {
   listEmailMessages,
   sendBulkEmail,
@@ -51,6 +54,7 @@ import {
   getExecutiveSummary,
   getFeesReport,
   getWhatsAppReport,
+  toCsv,
 } from '../services/reports.ts';
 import { createTenant, listTenants, updateTenant } from '../services/tenants.ts';
 import {
@@ -90,6 +94,11 @@ function parseReportFilter(url: URL): ReportFilter {
   };
 }
 
+function buildSessionCookie(token: string, maxAgeSeconds: number, isSecure: boolean): string {
+  const secureFlag = isSecure ? '; Secure' : '';
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${secureFlag}`;
+}
+
 export function registerApiRoutes(router: Router, db: DatabaseSync): void {
   router.add('GET', '/api/health', ({ res, tenant }) => {
     sendJson(res, 200, {
@@ -102,6 +111,7 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
   // Public branding for Login Screen
   router.add('GET', '/api/auth/context', ({ res, tenant }) => {
     sendJson(res, 200, {
+      demo_login_enabled: process.env.ENABLE_DEMO_LOGIN === 'true',
       tenant: {
         id: tenant.id,
         slug: tenant.slug,
@@ -118,31 +128,77 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     });
   });
 
-  router.add('POST', '/api/auth/login', ({ res, body }) => {
-    const { token, user } = authenticateUser(
-      db,
-      String(body.username ?? ''),
-      String(body.password ?? '')
-    );
-    const activeTenant = user.tenant_id ? getTenantById(db, user.tenant_id) : null;
-    res.setHeader(
-      'Set-Cookie',
-      `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${7 * 86400}`
-    );
-    sendJson(res, 200, {
-      token,
-      user,
-      permissions: getPermissionsForRole(user.role),
-      tenant: activeTenant,
-    });
+  router.add('POST', '/api/auth/login', ({ res, body, clientIp, isSecure, tenant }) => {
+    const username = String(body.username ?? '');
+    try {
+      const { token, user } = authenticateUser(
+        db,
+        username,
+        String(body.password ?? ''),
+        clientIp
+      );
+      const activeTenant = user.tenant_id ? getTenantById(db, user.tenant_id) : tenant;
+      res.setHeader('Set-Cookie', buildSessionCookie(token, 7 * 86400, isSecure));
+      recordAudit(db, {
+        tenantId: user.tenant_id ?? activeTenant?.id ?? null,
+        user,
+        action: 'LOGIN_SUCCESS',
+        entityType: 'session',
+        summary: `Signed in from ${clientIp}`,
+        ipAddress: clientIp,
+      });
+      sendJson(res, 200, {
+        token,
+        user,
+        permissions: getPermissionsForRole(user.role),
+        tenant: activeTenant,
+      });
+    } catch (err) {
+      recordAudit(db, {
+        tenantId: tenant.id,
+        username: username.trim().slice(0, 60),
+        action: 'LOGIN_FAILED',
+        entityType: 'session',
+        summary: err instanceof Error ? err.message : 'Login failed',
+        ipAddress: clientIp,
+      });
+      throw err;
+    }
   });
 
-  router.add('POST', '/api/auth/logout', ({ res, sessionToken }) => {
+  router.add('POST', '/api/auth/logout', ({ res, sessionToken, user, clientIp, isSecure }) => {
+    if (user) {
+      recordAudit(db, {
+        tenantId: user.tenant_id,
+        user,
+        action: 'LOGOUT',
+        entityType: 'session',
+        summary: 'User signed out',
+        ipAddress: clientIp,
+      });
+    }
     revokeSession(db, sessionToken);
-    res.setHeader(
-      'Set-Cookie',
-      `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`
+    res.setHeader('Set-Cookie', buildSessionCookie('', 0, isSecure));
+    sendJson(res, 200, { ok: true });
+  });
+
+  router.add('POST', '/api/auth/change-password', ({ res, user, body, sessionToken, clientIp }) => {
+    changeOwnPassword(
+      db,
+      user!,
+      String(body.current_password ?? ''),
+      String(body.new_password ?? ''),
+      sessionToken
     );
+    recordAudit(db, {
+      tenantId: user!.tenant_id,
+      user,
+      action: 'PASSWORD_CHANGED',
+      entityType: 'user',
+      entityId: user!.id,
+      summary: 'User rotated their own password and invalidated other sessions',
+      ipAddress: clientIp,
+    });
     sendJson(res, 200, { ok: true });
   });
 
@@ -169,20 +225,38 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, { tenants: [tenant], active_tenant: tenant });
   });
 
-  router.add('POST', '/api/tenants', ({ res, user, body }) => {
+  router.add('POST', '/api/tenants', ({ res, user, body, clientIp }) => {
     if (user!.role !== 'super_admin') {
       throw new Error('Forbidden: Only Super Admin can create new school tenants');
     }
     const created = createTenant(db, body as unknown as CreateTenantInput);
+    recordAudit(db, {
+      tenantId: created.id,
+      user,
+      action: 'TENANT_CREATED',
+      entityType: 'tenant',
+      entityId: created.id,
+      summary: `Created school tenant "${created.name}" (${created.slug})`,
+      ipAddress: clientIp,
+    });
     sendJson(res, 201, { tenant: created });
   });
 
-  router.add('PATCH', '/api/tenants/:id', ({ res, user, params, body }) => {
+  router.add('PATCH', '/api/tenants/:id', ({ res, user, params, body, clientIp }) => {
     if (user!.role !== 'super_admin') {
       throw new Error('Forbidden: Only Super Admin can modify school tenants');
     }
     const id = parseId(params.id);
     const updated = updateTenant(db, id, body as unknown as UpdateTenantInput);
+    recordAudit(db, {
+      tenantId: updated.id,
+      user,
+      action: 'TENANT_UPDATED',
+      entityType: 'tenant',
+      entityId: updated.id,
+      summary: `Updated school tenant "${updated.name}"`,
+      ipAddress: clientIp,
+    });
     sendJson(res, 200, { tenant: updated });
   });
 
@@ -192,7 +266,7 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, { users });
   });
 
-  router.add('POST', '/api/users', ({ res, user, tenant, body }) => {
+  router.add('POST', '/api/users', ({ res, user, tenant, body, clientIp }) => {
     const created = createUser(db, user!, tenant.id, {
       tenant_id: body.tenant_id ? Number(body.tenant_id) : undefined,
       username: String(body.username ?? ''),
@@ -201,10 +275,19 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
       role: String(body.role ?? 'staff') as StaffRole,
       password: String(body.password ?? ''),
     });
+    recordAudit(db, {
+      tenantId: created.tenant_id ?? tenant.id,
+      user,
+      action: 'USER_CREATED',
+      entityType: 'user',
+      entityId: created.id,
+      summary: `Created ${created.role} account "${created.username}"`,
+      ipAddress: clientIp,
+    });
     sendJson(res, 201, { user: created });
   });
 
-  router.add('PATCH', '/api/users/:id', ({ res, user, params, body }) => {
+  router.add('PATCH', '/api/users/:id', ({ res, user, tenant, params, body, clientIp }) => {
     const id = parseId(params.id);
     const updated = updateUser(db, user!, id, {
       full_name: body.full_name !== undefined ? String(body.full_name) : undefined,
@@ -213,17 +296,100 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
       password: body.password !== undefined ? String(body.password) : undefined,
       is_active: body.is_active !== undefined ? Boolean(body.is_active) : undefined,
     });
+    recordAudit(db, {
+      tenantId: updated.tenant_id ?? tenant.id,
+      user,
+      action: 'USER_UPDATED',
+      entityType: 'user',
+      entityId: updated.id,
+      summary: `Updated user "${updated.username}" (role=${updated.role}, active=${updated.is_active})`,
+      ipAddress: clientIp,
+    });
     sendJson(res, 200, { user: updated });
   });
 
-  router.add('DELETE', '/api/users/:id', ({ res, user, params }) => {
+  router.add('DELETE', '/api/users/:id', ({ res, user, tenant, params, clientIp }) => {
     const id = parseId(params.id);
     const deleted = deleteUser(db, user!, id);
     if (!deleted) {
       sendJson(res, 404, { error: 'User not found' });
       return;
     }
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'USER_DELETED',
+      entityType: 'user',
+      entityId: id,
+      summary: `Deleted user ID #${id}`,
+      ipAddress: clientIp,
+    });
     sendJson(res, 200, { deleted: true });
+  });
+
+  // Audit Logs & School Data Backup
+  router.add('GET', '/api/audit-logs', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'audit:read');
+    const logs = listAuditLogs(db, user!, tenant.id, {
+      action: url.searchParams.get('action') || undefined,
+      search: url.searchParams.get('search') || undefined,
+      limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : undefined,
+    });
+    sendJson(res, 200, { logs });
+  });
+
+  router.add('GET', '/api/audit-logs/export', ({ res, tenant, user, url }) => {
+    requirePermission(user!, 'audit:read');
+    const logs = listAuditLogs(db, user!, tenant.id, {
+      action: url.searchParams.get('action') || undefined,
+      search: url.searchParams.get('search') || undefined,
+      limit: 500,
+    });
+    const headers = ['ID', 'Timestamp', 'Username', 'Role', 'Action', 'Entity Type', 'Entity ID', 'Summary', 'IP Address'];
+    const rows = logs.map((l) => [
+      l.id,
+      l.created_at,
+      l.username,
+      l.role,
+      l.action,
+      l.entity_type,
+      l.entity_id,
+      l.summary,
+      l.ip_address,
+    ]);
+    sendCsv(res, `audit-logs-${tenant.slug}.csv`, toCsv(headers, rows));
+  });
+
+  router.add('GET', '/api/backup/export', ({ res, tenant, user, clientIp }) => {
+    requirePermission(user!, 'settings:manage');
+    const snapshot = {
+      exported_at: new Date().toISOString(),
+      exported_by: { username: user!.username, role: user!.role },
+      tenant,
+      settings: maskSettings(getSettings(db, tenant.id)),
+      admissions: listAdmissions(db, tenant.id, {}),
+      fee_structures: listFeeStructures(db, tenant.id),
+      fee_invoices: listInvoices(db, tenant.id, {}),
+      fee_payments: listPayments(db, tenant.id, {}),
+      whatsapp_messages: listWhatsAppMessages(db, tenant.id, {}),
+      email_messages: listEmailMessages(db, tenant.id, {}),
+    };
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'BACKUP_EXPORTED',
+      entityType: 'backup',
+      entityId: tenant.id,
+      summary: `Exported tenant data backup for "${tenant.name}"`,
+      ipAddress: clientIp,
+    });
+    const safeSlug = tenant.slug.replace(/[^a-z0-9-]+/gi, '_');
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Disposition': `attachment; filename="schooldesk-backup-${safeSlug}.json"`,
+      'Cache-Control': 'no-store',
+    });
+    res.end(JSON.stringify(snapshot, null, 2));
   });
 
   // Settings (scoped to active tenant)
@@ -239,9 +405,18 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, { tenant, settings });
   });
 
-  router.add('PUT', '/api/settings', ({ res, tenant, user, body }) => {
+  router.add('PUT', '/api/settings', ({ res, tenant, user, body, clientIp }) => {
     requirePermission(user!, 'settings:manage');
     const updated = updateSettings(db, tenant.id, body as Partial<SchoolSettings>);
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'SETTINGS_UPDATED',
+      entityType: 'settings',
+      entityId: tenant.id,
+      summary: `Updated school & communication settings for "${updated.school_name}"`,
+      ipAddress: clientIp,
+    });
     sendJson(res, 200, { settings: maskSettings(updated) });
   });
 
@@ -271,17 +446,26 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, { admission, invoices, payments, messages, emails });
   });
 
-  router.add('POST', '/api/admissions', async ({ res, tenant, user, body }) => {
+  router.add('POST', '/api/admissions', async ({ res, tenant, user, body, clientIp }) => {
     requirePermission(user!, 'admissions:write');
     const result = await createAdmission(
       db,
       tenant.id,
       body as unknown as CreateAdmissionInput
     );
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'ADMISSION_CREATED',
+      entityType: 'admission',
+      entityId: result.admission.id,
+      summary: `Created admission ${result.admission.application_no} for ${result.admission.student_name} (${result.admission.grade})`,
+      ipAddress: clientIp,
+    });
     sendJson(res, 201, result);
   });
 
-  router.add('PATCH', '/api/admissions/:id', async ({ res, tenant, user, params, body }) => {
+  router.add('PATCH', '/api/admissions/:id', async ({ res, tenant, user, params, body, clientIp }) => {
     requirePermission(user!, 'admissions:write');
     const id = parseId(params.id);
     const result = await updateAdmission(
@@ -290,10 +474,19 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
       id,
       body as unknown as UpdateAdmissionInput
     );
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'ADMISSION_UPDATED',
+      entityType: 'admission',
+      entityId: id,
+      summary: `Updated admission ${result.admission.application_no} (status=${result.admission.status})`,
+      ipAddress: clientIp,
+    });
     sendJson(res, 200, result);
   });
 
-  router.add('DELETE', '/api/admissions/:id', ({ res, tenant, user, params }) => {
+  router.add('DELETE', '/api/admissions/:id', ({ res, tenant, user, params, clientIp }) => {
     requirePermission(user!, 'admissions:write');
     const id = parseId(params.id);
     const deleted = deleteAdmission(db, tenant.id, id);
@@ -301,6 +494,15 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
       sendJson(res, 404, { error: 'Admission not found' });
       return;
     }
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'ADMISSION_DELETED',
+      entityType: 'admission',
+      entityId: id,
+      summary: `Deleted admission #${id}`,
+      ipAddress: clientIp,
+    });
     sendJson(res, 200, { deleted: true });
   });
 
@@ -422,7 +624,7 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
     sendJson(res, 200, { payments });
   });
 
-  router.add('POST', '/api/fees/payments', async ({ res, tenant, user, body }) => {
+  router.add('POST', '/api/fees/payments', async ({ res, tenant, user, body, clientIp }) => {
     requirePermission(user!, 'fees:collect');
     const result = await recordPayment(db, tenant.id, {
       invoice_id: Number(body.invoice_id),
@@ -432,6 +634,15 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
       notes: body.notes ? String(body.notes) : '',
       sendWhatsAppReceipt: Boolean(body.sendWhatsAppReceipt),
       sendEmailReceipt: Boolean(body.sendEmailReceipt),
+    });
+    recordAudit(db, {
+      tenantId: tenant.id,
+      user,
+      action: 'PAYMENT_RECORDED',
+      entityType: 'fee_payment',
+      entityId: result.payment.receipt_no,
+      summary: `Collected ${result.payment.amount} (${result.payment.payment_method}) on invoice #${result.payment.invoice_id} (${result.payment.receipt_no})`,
+      ipAddress: clientIp,
     });
     sendJson(res, 201, result);
   });
@@ -545,7 +756,16 @@ export function registerApiRoutes(router: Router, db: DatabaseSync): void {
   // Reports
   router.add('GET', '/api/reports/summary', ({ res, tenant, user, url }) => {
     requirePermission(user!, 'reports:read');
-    sendJson(res, 200, getExecutiveSummary(db, tenant.id, parseReportFilter(url)));
+    sendJson(
+      res,
+      200,
+      getExecutiveSummary(
+        db,
+        tenant.id,
+        parseReportFilter(url),
+        hasPermission(user!.role, 'reports:financial')
+      )
+    );
   });
 
   router.add('GET', '/api/reports/admissions', ({ res, tenant, user, url }) => {

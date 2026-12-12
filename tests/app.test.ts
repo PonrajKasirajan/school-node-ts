@@ -643,4 +643,133 @@ describe('SchoolDesk Node.ts API', () => {
     const bkSettings = (await bkSettingsRes.json()) as { settings: { school_name: string } };
     assert.equal(bkSettings.settings.school_name, 'Butterfly Kids Pre-School');
   });
+
+  it('enforces security headers, password rotation, rate limiting, audit logs, CSV/URL sanitization, and safe backups', async () => {
+    // 1. Security headers + auth context does not leak demo auto-login by default
+    const ctxRes = await fetch(`${baseUrl}/api/auth/context`);
+    assert.equal(ctxRes.status, 200);
+    assert.equal(ctxRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(ctxRes.headers.get('x-frame-options'), 'DENY');
+    assert.ok((ctxRes.headers.get('content-security-policy') || '').includes("default-src 'self'"));
+    const ctxJson = (await ctxRes.json()) as { demo_login_enabled: boolean };
+    assert.equal(ctxJson.demo_login_enabled, false);
+
+    // 2. Weak password rejected
+    const weakUserRes = await apiFetch('/api/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'weak.user',
+        full_name: 'Weak User',
+        role: 'staff',
+        password: '123',
+      }),
+    });
+    assert.equal(weakUserRes.status, 400);
+
+    // 3. Reject unsafe logo/website URLs (XSS / javascript:)
+    const badLogoRes = await apiFetch('/api/tenants', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Bad URL School',
+        slug: 'bad-url-school',
+        logo_url: 'javascript:alert(1)',
+      }),
+    });
+    assert.equal(badLogoRes.status, 400);
+
+    const badSvgRes = await apiFetch('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        logo_url: 'data:image/svg+xml;utf8,<svg><script>alert(1)</script></svg>',
+      }),
+    });
+    assert.equal(badSvgRes.status, 400);
+
+    // 4. Own password change revokes other sessions while keeping current session
+    const sess1 = await loginAs('staff', 'Staff@123');
+    const sess2 = await loginAs('staff', 'Staff@123');
+    assert.equal(sess1.status, 200);
+    assert.equal(sess2.status, 200);
+
+    const wrongPwRes = await apiFetch(
+      '/api/auth/change-password',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ current_password: 'WrongPassword1', new_password: 'NewStaff@123' }),
+      },
+      sess1.body.token
+    );
+    assert.equal(wrongPwRes.status, 401);
+
+    const changePwRes = await apiFetch(
+      '/api/auth/change-password',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ current_password: 'Staff@123', new_password: 'NewStaff@123' }),
+      },
+      sess1.body.token
+    );
+    assert.equal(changePwRes.status, 200);
+
+    // Session 1 stays valid; Session 2 is revoked
+    const sess1Check = await apiFetch('/api/admissions', {}, sess1.body.token);
+    assert.equal(sess1Check.status, 200);
+    const sess2Check = await apiFetch('/api/admissions', {}, sess2.body.token);
+    assert.equal(sess2Check.status, 401);
+
+    // 5. Financial summary redacted for teacher & audit/backup restricted by role
+    const teacherLogin = await loginAs('teacher', 'Teacher@123');
+    assert.equal(teacherLogin.status, 200);
+    const teacherSumRes = await apiFetch('/api/reports/summary', {}, teacherLogin.body.token);
+    assert.equal(teacherSumRes.status, 200);
+    const teacherSum = (await teacherSumRes.json()) as { fees: unknown };
+    assert.equal(teacherSum.fees, null);
+
+    const teacherAuditDeny = await apiFetch('/api/audit-logs', {}, teacherLogin.body.token);
+    assert.equal(teacherAuditDeny.status, 403);
+    const teacherBackupDeny = await apiFetch('/api/backup/export', {}, teacherLogin.body.token);
+    assert.equal(teacherBackupDeny.status, 403);
+
+    // 6. CSV formula injection prevention
+    const formulaAdm = await apiFetch('/api/admissions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        student_name: '=CMD("calc")',
+        grade: 'Grade 4',
+        parent_name: '+SUM(1,2)',
+        parent_phone: '9811122233',
+      }),
+    });
+    assert.equal(formulaAdm.status, 201);
+    const admCsvRes = await apiFetch('/api/reports/export/admissions');
+    assert.equal(admCsvRes.status, 200);
+    const admCsv = await admCsvRes.text();
+    assert.ok(admCsv.includes("'=CMD"));
+    assert.ok(admCsv.includes("'+SUM"));
+
+    // 7. Audit log + JSON backup export contain expected records without password hashes
+    const auditRes = await apiFetch('/api/audit-logs');
+    assert.equal(auditRes.status, 200);
+    const auditJson = (await auditRes.json()) as { logs: Array<{ action: string }> };
+    assert.ok(auditJson.logs.some((l) => l.action === 'PASSWORD_CHANGED'));
+
+    const backupRes = await apiFetch('/api/backup/export');
+    assert.equal(backupRes.status, 200);
+    const backupText = await backupRes.text();
+    assert.ok(!backupText.includes('password_hash'));
+
+    // 8. Brute-force login rate limit returns 429 after repeated failures
+    for (let i = 0; i < 10; i++) {
+      const fail = await loginAs('rate.target', 'WrongPass@1');
+      assert.equal(fail.status, 401);
+    }
+    const throttled = await loginAs('rate.target', 'WrongPass@1');
+    assert.equal(throttled.status, 429);
+  });
 });

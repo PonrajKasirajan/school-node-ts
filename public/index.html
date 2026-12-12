@@ -23,18 +23,25 @@
       <form id="login-form" class="stack-form">
         <div class="form-row">
           <label>Username or Email *</label>
-          <input type="text" id="login-username" class="input" placeholder="e.g. admin, principal, teacher, superadmin" required autocomplete="username" />
+          <input type="text" id="login-username" class="input" placeholder="Enter your username or school email" required autocomplete="username" />
         </div>
         <div class="form-row">
           <label>Password *</label>
-          <input type="password" id="login-password" class="input" placeholder="Enter password" required autocomplete="current-password" />
+          <div class="password-wrap">
+            <input type="password" id="login-password" class="input" placeholder="Enter password" required autocomplete="current-password" />
+            <button type="button" class="password-toggle-btn" id="toggle-login-pw" aria-label="Show password">Show</button>
+          </div>
         </div>
         <div id="login-error" class="muted" style="color:#dc2626; display:none;"></div>
-        <button type="submit" class="btn btn-primary" style="justify-content:center; padding:10px 14px;">Sign In</button>
+        <button type="submit" id="login-submit-btn" class="btn btn-primary" style="justify-content:center; padding:10px 14px;">Sign In Securely</button>
       </form>
 
-      <div class="login-demo-box">
-        <div class="muted" style="font-weight:600; margin-bottom:8px;">Quick Demo Role Login:</div>
+      <div class="security-note">
+        Protected by role-based access control &amp; encrypted session cookies. Contact your School Admin or Super Admin for account credentials.
+      </div>
+
+      <div class="login-demo-box" id="login-demo-box" style="display:none;">
+        <div class="muted" style="font-weight:600; margin-bottom:8px;">Demo Role Quick-Fill:</div>
         <div class="demo-role-grid" id="demo-role-buttons"></div>
       </div>
     </div>
@@ -93,7 +100,10 @@
             <div class="user-name" id="sidebar-user-name">User</div>
             <div class="user-role" id="sidebar-user-role">Role</div>
           </div>
-          <button type="button" class="btn btn-sm btn-secondary" id="logout-btn" style="padding:4px 8px;">Sign Out</button>
+          <div style="display:flex; gap:4px; align-items:center;">
+            <button type="button" class="btn btn-sm btn-secondary" id="change-password-btn" title="Change Password" style="padding:4px 7px;">🔑</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="logout-btn" style="padding:4px 8px;">Sign Out</button>
+          </div>
         </div>
         <div class="wa-status-pill" id="wa-mode-pill">WhatsApp: Mock Sandbox</div>
         <div class="wa-status-pill" id="email-mode-pill" style="margin-top:6px; background:rgba(37,99,235,0.22); color:#bfdbfe;">Email: Mock Sandbox</div>
@@ -664,6 +674,7 @@ Regards,
           <button class="subtab" data-rep-tab="defaulters">Pending Dues / Defaulters</button>
           <button class="subtab" data-rep-tab="whatsapp">WhatsApp Communication Report</button>
           <button class="subtab" data-rep-tab="email">Email Communication Report</button>
+          <button class="subtab" data-rep-tab="audit">Security Audit Log</button>
         </div>
 
         <div class="card report-letterhead" id="report-letterhead"></div>
@@ -856,6 +867,18 @@ Regards,
             <button type="submit" class="btn btn-primary">📧 Send Test Email</button>
           </form>
           <div id="email-test-result" style="margin-top: 10px; font-size: 13px;"></div>
+        </div>
+
+        <div class="card" style="max-width: 720px;">
+          <div class="card-header">
+            <h2>Data Security &amp; Backup</h2>
+          </div>
+          <p class="muted" style="margin-top:0;">Download a clean JSON backup of your school's admissions, fees, receipts, and communication records (excluding password hashes and integration secrets), or rotate your account password.</p>
+          <div class="btn-group">
+            <a class="btn btn-secondary" href="/api/backup/export">⬇ Download School Backup (JSON)</a>
+            <button type="button" class="btn btn-secondary" id="settings-change-pw-btn">🔑 Change My Password</button>
+            <button type="button" class="btn btn-secondary" id="settings-view-audit-btn">🛡️ View Security Audit Log</button>
+          </div>
         </div>
       </section>
     </main>

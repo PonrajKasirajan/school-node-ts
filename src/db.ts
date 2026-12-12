@@ -28,6 +28,49 @@ function makeSvgLogoDataUri(bg: string, label: string, accent: string): string {
 export const DEFAULT_GREENFIELD_LOGO = makeSvgLogoDataUri('#2563eb', 'GF', '#93c5fd');
 export const DEFAULT_BUTTERFLY_LOGO = makeSvgLogoDataUri('#db2777', 'BK', '#fbcfe8');
 
+export function sanitizeSafeUrl(
+  raw: string | undefined,
+  options: { allowDataImage?: boolean } = {}
+): string {
+  const val = (raw ?? '').trim();
+  if (!val) return '';
+
+  if (val.startsWith('/') && !val.startsWith('//')) {
+    return val;
+  }
+
+  if (/^https?:\/\//i.test(val)) {
+    try {
+      const parsed = new URL(val);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return val;
+      }
+    } catch {
+      throw new Error('Invalid URL format');
+    }
+  }
+
+  if (options.allowDataImage && /^data:image\//i.test(val)) {
+    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i.test(val)) {
+      return val;
+    }
+    if (/^data:image\/svg\+xml/i.test(val)) {
+      let decoded = val;
+      try {
+        decoded = decodeURIComponent(val);
+      } catch {
+        // Keep raw if partially encoded
+      }
+      if (/(<script|javascript:|vbscript:|on[a-z]+\s*=)/i.test(decoded)) {
+        throw new Error('Unsafe SVG image content rejected');
+      }
+      return val;
+    }
+  }
+
+  throw new Error('Invalid or unsafe URL scheme');
+}
+
 export function createDatabase(dbPath: string): DatabaseSync {
   if (dbPath !== ':memory:') {
     mkdirSync(dirname(dbPath), { recursive: true });
@@ -35,6 +78,7 @@ export function createDatabase(dbPath: string): DatabaseSync {
 
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA busy_timeout = 5000;');
   if (dbPath !== ':memory:') {
     db.exec('PRAGMA journal_mode = WAL;');
   }
@@ -232,6 +276,20 @@ function initSchema(db: DatabaseSync): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      username TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL DEFAULT '',
+      action TEXT NOT NULL,
+      entity_type TEXT NOT NULL DEFAULT '',
+      entity_id TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      ip_address TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_admissions_tenant_status ON admissions(tenant_id, status);
     CREATE INDEX IF NOT EXISTS idx_admissions_tenant_grade ON admissions(tenant_id, grade);
     CREATE INDEX IF NOT EXISTS idx_invoices_tenant_admission ON fee_invoices(tenant_id, admission_id);
@@ -241,6 +299,7 @@ function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_email_tenant_sent_at ON email_messages(tenant_id, sent_at);
     CREATE INDEX IF NOT EXISTS idx_users_tenant_role ON users(tenant_id, role);
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_audit_tenant_created ON audit_logs(tenant_id, created_at);
   `);
 }
 
@@ -539,13 +598,14 @@ function seedDefaultUsers(
   `);
 
   // Global Super Admin (only role allowed to create/manage school tenants)
+  const initialSuperPw = process.env.SUPER_ADMIN_PASSWORD?.trim() || 'SuperAdmin@123';
   insertUser.run(
     null,
     'superadmin',
     'Platform Super Admin',
     'superadmin@schooldesk.local',
     'super_admin',
-    hashPassword('SuperAdmin@123'),
+    hashPassword(initialSuperPw),
     now
   );
 
@@ -1005,6 +1065,14 @@ export function updateSettings(
       ) {
         continue;
       }
+      if (key === 'logo_url') {
+        upsert.run(tenantId, key, sanitizeSafeUrl(String(val), { allowDataImage: true }));
+        continue;
+      }
+      if (key === 'school_website') {
+        upsert.run(tenantId, key, sanitizeSafeUrl(String(val)));
+        continue;
+      }
       upsert.run(tenantId, key, String(val));
     }
   }
@@ -1012,6 +1080,14 @@ export function updateSettings(
   // Keep tenant profile fields in sync with settings
   const current = getTenantById(db, tenantId);
   if (current) {
+    const safeLogo =
+      patch.logo_url !== undefined
+        ? sanitizeSafeUrl(patch.logo_url, { allowDataImage: true })
+        : current.logo_url;
+    const safeWebsite =
+      patch.school_website !== undefined
+        ? sanitizeSafeUrl(patch.school_website)
+        : current.website;
     db.prepare(
       `UPDATE tenants
        SET name = ?, academic_year = ?, currency_symbol = ?, logo_url = ?,
@@ -1021,11 +1097,11 @@ export function updateSettings(
       patch.school_name?.trim() || current.name,
       patch.academic_year?.trim() || current.academic_year,
       patch.currency_symbol?.trim() || current.currency_symbol,
-      patch.logo_url !== undefined ? patch.logo_url : current.logo_url,
+      safeLogo,
       patch.school_address !== undefined ? patch.school_address.trim() : current.address,
       patch.school_phone !== undefined ? patch.school_phone.trim() : current.phone,
       patch.school_email !== undefined ? patch.school_email.trim() : current.email,
-      patch.school_website !== undefined ? patch.school_website.trim() : current.website,
+      safeWebsite,
       patch.primary_color?.trim() || current.primary_color,
       tenantId
     );

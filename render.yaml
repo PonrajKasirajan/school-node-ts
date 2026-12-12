@@ -5,6 +5,10 @@ services:
     plan: free
     healthCheckPath: /api/health
     envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ENABLE_DEMO_LOGIN
+        value: "false"
       - key: HOST
         value: 0.0.0.0
       - key: WHATSAPP_MODE

@@ -33,7 +33,8 @@ function buildDateGradeWhere(
 export function getExecutiveSummary(
   db: DatabaseSync,
   tenantId: number,
-  filter: ReportFilter = {}
+  filter: ReportFilter = {},
+  includeFinancial = true
 ) {
   const admFilter = buildDateGradeWhere('tenant_id', tenantId, 'applied_at', 'grade', filter);
   const admRows = db
@@ -159,13 +160,21 @@ export function getExecutiveSummary(
       ...admissionCounts,
       conversion_rate: conversionRate,
     },
-    fees: {
-      ...feeSummary,
-      collection_rate: collectionRate,
-    },
+    fees: includeFinancial
+      ? {
+          ...feeSummary,
+          collection_rate: collectionRate,
+        }
+      : null,
     whatsapp: waSummary,
     email: emailSummary,
-    grade_breakdown: gradeBreakdown,
+    grade_breakdown: includeFinancial
+      ? gradeBreakdown
+      : gradeBreakdown.map((g) => ({
+          grade: g.grade,
+          total_students: g.total_students,
+          enrolled_students: g.enrolled_students,
+        })),
   };
 }
 
@@ -608,7 +617,11 @@ export function exportReportCsv(
 
 export function toCsv(headers: string[], rows: unknown[][]): string {
   const escape = (val: unknown): string => {
-    const str = val === null || val === undefined ? '' : String(val);
+    let str = val === null || val === undefined ? '' : String(val);
+    // Prevent CSV/spreadsheet formula injection on untrusted cell values
+    if (/^[=+\-@\t\r]/.test(str)) {
+      str = `'${str}`;
+    }
     if (/[",\r\n]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`;
     }

@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { extname, join, normalize } from 'node:path';
+import { extname, normalize, resolve, sep } from 'node:path';
 import type { PublicUser, Tenant } from './types.ts';
 
 export interface HttpContext {
@@ -12,6 +12,8 @@ export interface HttpContext {
   tenant: Tenant;
   user: PublicUser | null;
   sessionToken: string;
+  clientIp: string;
+  isSecure: boolean;
 }
 
 export type RouteHandler = (ctx: HttpContext) => Promise<void> | void;
@@ -117,14 +119,35 @@ export function sendJson(
   res.end(payload);
 }
 
+export function sanitizeDownloadFilename(name: string): string {
+  return name.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'export.csv';
+}
+
+export function applySecurityHeaders(res: ServerResponse, isSecure: boolean): void {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self'; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  );
+  if (isSecure) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+}
+
 export function sendCsv(
   res: ServerResponse,
   filename: string,
   csv: string
 ): void {
+  const safeName = sanitizeDownloadFilename(filename);
   res.writeHead(200, {
     'Content-Type': 'text/csv; charset=utf-8',
-    'Content-Disposition': `attachment; filename="${filename}"`,
+    'Content-Disposition': `attachment; filename="${safeName}"`,
     'Cache-Control': 'no-store',
   });
   res.end(csv);
@@ -135,11 +158,12 @@ export async function serveStatic(
   pathname: string,
   res: ServerResponse
 ): Promise<boolean> {
+  const rootDir = resolve(publicDir);
   const relPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
   const safePath = normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, '');
-  const fullPath = join(publicDir, safePath);
+  const fullPath = resolve(rootDir, safePath);
 
-  if (!fullPath.startsWith(publicDir)) {
+  if (fullPath !== rootDir && !fullPath.startsWith(rootDir + sep)) {
     return false;
   }
 
@@ -148,6 +172,7 @@ export async function serveStatic(
     const ext = extname(fullPath).toLowerCase();
     res.writeHead(200, {
       'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
+      'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=300',
     });
     res.end(content);
     return true;

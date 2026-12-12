@@ -3,9 +3,31 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import { getTenantById, getTenantBySlug, resolveTenant } from './db.ts';
-import { Router, readJsonBody, sendJson, serveStatic } from './http.ts';
+import {
+  Router,
+  applySecurityHeaders,
+  readJsonBody,
+  sendJson,
+  serveStatic,
+} from './http.ts';
 import { registerApiRoutes } from './routes/api.ts';
 import { extractSessionToken, getSessionUser } from './services/auth.ts';
+
+function extractClientIp(req: IncomingMessage): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim();
+  }
+  return req.socket?.remoteAddress ?? 'unknown';
+}
+
+function isSecureRequest(req: IncomingMessage): boolean {
+  const proto = req.headers['x-forwarded-proto'];
+  if (typeof proto === 'string' && proto.split(',')[0].trim().toLowerCase() === 'https') {
+    return true;
+  }
+  return Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
+}
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = join(__dirname, '..', 'public');
@@ -29,6 +51,9 @@ export function createApp(db: DatabaseSync): {
     const method = req.method ?? 'GET';
     const host = req.headers.host ?? 'localhost';
     const url = new URL(req.url ?? '/', `http://${host}`);
+    const clientIp = extractClientIp(req);
+    const isSecure = isSecureRequest(req);
+    applySecurityHeaders(res, isSecure);
 
     try {
       if (url.pathname.startsWith('/api/')) {
@@ -97,6 +122,8 @@ export function createApp(db: DatabaseSync): {
           tenant,
           user,
           sessionToken,
+          clientIp,
+          isSecure,
         });
         return;
       }
@@ -114,28 +141,41 @@ export function createApp(db: DatabaseSync): {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Internal server error';
       const status =
-        message.startsWith('Forbidden')
-          ? 403
-          : message.includes('Invalid username') ||
-              message.includes('deactivated') ||
-              message.includes('Authentication required')
-            ? 401
-            : message.includes('not found')
-              ? 404
-              : message.includes('already exists')
-                ? 409
-                : message.includes('Invalid') ||
-                    message.includes('required') ||
-                    message.includes('exceeds') ||
-                    message.includes('must be') ||
-                    message.includes('already') ||
-                    message.includes('empty') ||
-                    message.includes('Unsupported') ||
-                    message.includes('cannot') ||
-                    message.includes('Cannot')
-                  ? 400
-                  : 500;
-      sendJson(res, status, { error: message });
+        message.startsWith('Too many')
+          ? 429
+          : message.startsWith('Forbidden')
+            ? 403
+            : message.includes('Invalid username') ||
+                message.includes('deactivated') ||
+                message.includes('Authentication required') ||
+                message.includes('Current password is incorrect')
+              ? 401
+              : message.includes('not found')
+                ? 404
+                : message.includes('already exists')
+                  ? 409
+                  : message.includes('Invalid') ||
+                      message.includes('Unsafe') ||
+                      message.includes('required') ||
+                      message.includes('exceeds') ||
+                      message.includes('must be') ||
+                      message.includes('must contain') ||
+                      message.includes('already') ||
+                      message.includes('empty') ||
+                      message.includes('Unsupported') ||
+                      message.includes('cannot') ||
+                      message.includes('Cannot') ||
+                      message.includes('too large')
+                    ? 400
+                    : 500;
+      if (status === 500) {
+        console.error('[SchoolDesk Error]', err);
+      }
+      const safeMessage =
+        status === 500 && process.env.NODE_ENV === 'production'
+          ? 'Internal server error'
+          : message;
+      sendJson(res, status, { error: safeMessage });
     }
   };
 
